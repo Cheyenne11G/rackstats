@@ -10,15 +10,28 @@ const repoFile = rel => readFileSync(new URL(`../../${rel}`, import.meta.url), '
 
 export const BASELINE = repoFile('supabase/migrations/0000_baseline.sql');
 export const MIGRATION_0001 = repoFile('supabase/migrations/0001_organisers_can_view_league_members.sql');
+export const MIGRATION_0002 = repoFile('supabase/migrations/0002_results_schema.sql');
+export const MIGRATION_0003 = repoFile('supabase/migrations/0003_results_functions.sql');
+export const MIGRATION_0004 = repoFile('supabase/migrations/0004_results_enable.sql');
+export const DOWN_0002 = repoFile('supabase/rollback/0002_down.sql');
+export const DOWN_0003 = repoFile('supabase/rollback/0003_down.sql');
+export const DOWN_0004 = repoFile('supabase/rollback/0004_down.sql');
+// The result workflow, in order (requires 0001 first).
+export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];
 export const email = name => `${name}@rackstats.test`;
 
-// Mirrors Supabase: the real auth.uid() definition and the grants that
-// anon/authenticated have on the auth schema.
+// Mirrors Supabase: the real auth.uid() definition, the grants that
+// anon/authenticated have on the auth schema, service_role's BYPASSRLS
+// attribute, and Supabase's default privileges (new tables, views, functions
+// and sequences in public are granted to anon, authenticated and service_role).
 const SUPABASE_STUBS = `
-  create role anon nologin; create role authenticated nologin; create role service_role nologin;
+  create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
   create schema extensions; create schema auth; create schema storage;
   create table auth.users (
     id uuid primary key default gen_random_uuid(),
@@ -34,16 +47,79 @@ const SUPABASE_STUBS = `
   create table storage.buckets (id text primary key, public boolean, file_size_limit bigint, allowed_mime_types text[]);
 `;
 
-// Builds: stubs → baseline → 5 confirmed test users → staging seed → optional migrations.
-export async function buildDb({ migrations = [] } = {}) {
+// Builds: stubs → baseline → 5 confirmed test users → staging seed → optional
+// migrations. With seed: 'after', the seed runs after the migrations instead
+// (proves it still works on a migrated database); seed: false skips it.
+export async function buildDb({ migrations = [], seed = 'before' } = {}) {
   const db = new PGlite({ extensions: { uuid_ossp, pgcrypto } });
   await db.exec(SUPABASE_STUBS);
   await db.exec(BASELINE);
   await db.exec(TEST_USERS.map(u =>
     `insert into auth.users (email, email_confirmed_at) values ('${email(u)}', now());`).join('\n'));
-  await db.exec(SEED);
+  if (seed === 'before') await db.exec(SEED);
   for (const m of migrations) await db.exec(m);
+  if (seed === 'after') await db.exec(SEED);
   return db;
+}
+
+// Runs a migration script that is expected to abort; clears the aborted
+// transaction afterwards and returns the error message.
+export async function expectAbort(db, sql) {
+  try {
+    await db.exec(sql);
+  } catch (err) {
+    await db.exec('rollback').catch(() => {});
+    return err.message;
+  }
+  throw new Error('expected the script to abort, but it succeeded');
+}
+
+// Runs fn(ctx) in ONE transaction that is always rolled back. Inside, each
+// ctx.as / ctx.asRole / ctx.priv call runs in its own savepoint, so a call
+// that fails (for example an expected permission error) is undone and the
+// test can continue. ctx.as(user) = role authenticated with that user's JWT
+// claims; ctx.asRole(role) = a bare API role (anon / service_role);
+// ctx.priv = the database owner (postgres), like the dashboard SQL editor.
+export async function inTx(db, fn) {
+  await db.exec('begin');
+  try {
+    return await fn(makeCtx(db));
+  } finally {
+    await db.exec('rollback');
+  }
+}
+
+function makeCtx(db) {
+  let n = 0;
+  const run = async (enter, fn) => {
+    const sp = `sp_${++n}`;
+    await db.exec(`savepoint ${sp}`);
+    try {
+      await enter();
+      const out = await fn(db);
+      await db.exec('reset role');
+      await db.query("select set_config('request.jwt.claims', '', true)");
+      await db.exec(`release savepoint ${sp}`);
+      return out;
+    } catch (err) {
+      await db.exec(`rollback to savepoint ${sp}`);
+      await db.exec(`release savepoint ${sp}`);
+      throw err;
+    }
+  };
+  return {
+    db,
+    as: (name, fn) => run(async () => {
+      const id = await userId(db, name);
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: id, role: 'authenticated' })]);
+      await db.exec('set local role authenticated');
+    }, fn),
+    asRole: (role, fn) => run(async () => {
+      await db.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role })]);
+      await db.exec(`set local role ${role}`);
+    }, fn),
+    priv: fn => run(async () => {}, fn)
+  };
 }
 
 export async function leagueId(db, tag) {
