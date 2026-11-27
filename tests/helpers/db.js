@@ -13,11 +13,13 @@ export const MIGRATION_0001 = repoFile('supabase/migrations/0001_organisers_can_
 export const MIGRATION_0002 = repoFile('supabase/migrations/0002_results_schema.sql');
 export const MIGRATION_0003 = repoFile('supabase/migrations/0003_results_functions.sql');
 export const MIGRATION_0004 = repoFile('supabase/migrations/0004_results_enable.sql');
+export const MIGRATION_0005 = repoFile('supabase/migrations/0005_results_audit_privacy.sql');
 export const DOWN_0002 = repoFile('supabase/rollback/0002_down.sql');
 export const DOWN_0003 = repoFile('supabase/rollback/0003_down.sql');
 export const DOWN_0004 = repoFile('supabase/rollback/0004_down.sql');
+export const DOWN_0005 = repoFile('supabase/rollback/0005_down.sql');
 // The result workflow, in order (requires 0001 first).
-export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004];
+export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];

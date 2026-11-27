@@ -1,12 +1,12 @@
-// Migrations 0002–0004 and their rollbacks: guards, data safety of 0004,
+// Migrations 0002–0005 and their rollbacks: guards, data safety of 0004,
 // nothing callable between 0003 and 0004, exact grants, the full rollback
 // chain (schema identical to the 0001 state apart from the archived audit
 // log), rollback guards, re-applying, and the staging seed on a migrated DB.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildDb, inTx, expectAbort, RESULTS, MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004,
-  DOWN_0002, DOWN_0003, DOWN_0004
+  buildDb, inTx, expectAbort, RESULTS, MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005,
+  DOWN_0002, DOWN_0003, DOWN_0004, DOWN_0005
 } from '../helpers/db.js';
 import { seedIds, newChallenge, approved1v1, submit1v1 } from '../helpers/results.js';
 import { schemaSnapshot } from '../helpers/schema.js';
@@ -181,9 +181,10 @@ describe('grants', () => {
 });
 
 describe('rollback chain', () => {
-  test('0004_down → 0003_down → 0002_down restores the 0001 schema exactly, archiving the audit log', async () => {
+  test('0005_down → 0004_down → 0003_down → 0002_down restores the 0001 schema exactly, archiving the audit log', async () => {
     const reference = await schemaSnapshot(await buildDb({ migrations: [MIGRATION_0001] }));
     const db = await buildDb({ migrations: RESULTS });
+    await db.exec(DOWN_0005);
     await db.exec(DOWN_0004);
     await db.exec(DOWN_0003);
     await db.exec(DOWN_0002);
@@ -203,6 +204,7 @@ describe('rollback chain', () => {
     await db.exec(MIGRATION_0002);
     await db.exec(MIGRATION_0003);
     await db.exec(MIGRATION_0004);
+    await db.exec(MIGRATION_0005);
     await inTx(db, async ctx => {
       const s = await seedIds(ctx.db);
       await approved1v1(ctx, await newChallenge(ctx, { league: s.la, a: s.p.a, b: s.p.b }), 5, 3);
@@ -244,8 +246,100 @@ describe('rollback chain', () => {
   });
 });
 
+describe('migration 0005 (audit privacy) and its rollback', () => {
+  const FNS = ['public._trg_players_before_delete()', 'public._trg_league_before_delete()'];
+  const props = async db => (await db.query(`select p.oid::regprocedure::text as fn, p.oid::int as oid, p.prosecdef, p.proconfig,
+      pg_get_userbyid(p.proowner) as owner, p.proacl::text as acl, md5(p.prosrc) as src
+    from pg_proc p where p.oid = any($1::regprocedure[]) order by 1`, [FNS])).rows;
+  const withoutSrc = rows => rows.map(({ src, ...r }) => r);
+  const triggers = async db => (await db.query(`select tgname, tgrelid::regclass::text as rel, tgfoid::regprocedure::text as fn
+    from pg_trigger where not tgisinternal and tgfoid = any($1::regprocedure[]) order by 1`, [FNS])).rows;
+
+  test('0005 refuses to run before 0003 or 0004, or twice; nothing changes when it refuses', async () => {
+    const db2 = await buildDb({ migrations: [MIGRATION_0001, MIGRATION_0002] });
+    assert.match(await expectAbort(db2, MIGRATION_0005), /0003 has not been applied/);
+    const db3 = await buildDb({ migrations: [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003] });
+    const before3 = await props(db3);
+    assert.match(await expectAbort(db3, MIGRATION_0005), /0004 has not been applied/);
+    assert.deepEqual(await props(db3), before3);
+    const db = await buildDb({ migrations: RESULTS });
+    const before = await props(db);
+    assert.match(await expectAbort(db, MIGRATION_0005), /0005 has already been applied/);
+    assert.deepEqual(await props(db), before);
+  });
+
+  test('0005 changes only the two function bodies: same OIDs, definer, search_path, owner, ACL and triggers', async () => {
+    const at4 = await buildDb({ migrations: [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004] });
+    const snap4 = await schemaSnapshot(at4);
+    const p4 = await props(at4);
+    const t4 = await triggers(at4);
+    await at4.exec(MIGRATION_0005);
+    const snap5 = await schemaSnapshot(at4);
+    const p5 = await props(at4);
+    assert.deepEqual(withoutSrc(p5), withoutSrc(p4));
+    for (let i = 0; i < p4.length; i++) assert.notEqual(p5[i].src, p4[i].src, `${p4[i].fn} body changed`);
+    assert.deepEqual(await triggers(at4), t4);
+    assert.equal(t4.length, 2);
+    for (const r of p5) {
+      assert.equal(r.prosecdef, true);
+      assert.deepEqual(r.proconfig, ['search_path=""']);
+      assert.equal(r.owner, (await one(at4, "select pg_get_userbyid(proowner) as o from pg_proc where oid = 'public._recompute_player_totals(uuid[])'::regprocedure")).o);
+      for (const role of ['anon', 'authenticated', 'service_role']) {
+        assert.equal((await one(at4, 'select has_function_privilege($1, $2, \'EXECUTE\') as c', [role, r.fn])).c, false, `${role} ${r.fn}`);
+      }
+    }
+    // Everything else in the schema is identical.
+    const strip = list => list.filter(x => !FNS.some(fn => x.startsWith(`${fn} `)));
+    for (const k of Object.keys(snap4)) {
+      if (k === 'functions') {
+        assert.deepEqual(strip(snap5[k]), strip(snap4[k]), k);
+        assert.equal(snap5[k].length, snap4[k].length);
+      } else {
+        assert.deepEqual(snap5[k], snap4[k], k);
+      }
+    }
+  });
+
+  test('0005_down restores the exact 0003 definitions and permissions, keeps data and audit rows, and can be re-applied', async () => {
+    const reference = await buildDb({ migrations: [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004] });
+    const refSnap = await schemaSnapshot(reference);
+    const refDefs = (await reference.query('select pg_get_functiondef(oid) as d from pg_proc where oid = any($1::regprocedure[]) order by oid::regprocedure::text', [FNS])).rows;
+
+    const db = await buildDb({ migrations: RESULTS });
+    // Committed data, including a player_deleted row written under 0005.
+    {
+      const s = await seedIds(db);
+      await db.query("update public.players set email = 'p05.private@example.test' where id = $1", [s.p.p05]);
+      await db.query('delete from public.players where id = $1', [s.p.p05]);
+    }
+    const p5 = await props(db);
+    const t5 = await triggers(db);
+    const data5 = await dataCounts(db);
+    await db.exec(DOWN_0005);
+    assert.deepEqual(await schemaSnapshot(db), refSnap);
+    const defs = (await db.query('select pg_get_functiondef(oid) as d from pg_proc where oid = any($1::regprocedure[]) order by oid::regprocedure::text', [FNS])).rows;
+    assert.deepEqual(defs, refDefs);
+    assert.deepEqual(withoutSrc(await props(db)), withoutSrc(p5), 'same OIDs, owner, definer, search_path and ACL');
+    assert.deepEqual(await triggers(db), t5);
+    assert.deepEqual(await dataCounts(db), data5, 'no data changed, audit rows kept');
+    assert.match(await expectAbort(db, DOWN_0005), /0005 is not applied/);
+
+    await db.exec(MIGRATION_0005);
+    assert.deepEqual(await props(db), p5);
+  });
+
+  test('rollback order: 0005_down runs before 0004_down; 0005_down refuses once 0003 is rolled back', async () => {
+    const db = await buildDb({ migrations: RESULTS });
+    await db.exec(DOWN_0005);
+    await db.exec(DOWN_0004);
+    await db.exec(DOWN_0003);
+    assert.match(await expectAbort(db, DOWN_0005), /0005 is not applied/);
+    assert.match(await expectAbort(db, MIGRATION_0005), /0003 has not been applied/);
+  });
+});
+
 describe('staging seed on a migrated database', () => {
-  test('the seed script runs and passes its own self-check after 0002–0004', async () => {
+  test('the seed script runs and passes its own self-check after 0002–0005', async () => {
     const db = await buildDb({ migrations: RESULTS, seed: 'after' });
     const n = await one(db, `select (select count(*) from public.players)::int as players,
       (select count(*) from public.player_opening_stats)::int as opening`);

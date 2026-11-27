@@ -245,3 +245,100 @@ describe('audit log is append-only for every role', () => {
     });
   });
 });
+
+describe('audit snapshots never store email addresses (migration 0005)', () => {
+  // Every players column except email must still be in a snapshot.
+  const playerColumnsWithoutEmail = async ctx => (await q(ctx,
+    `select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'players' and column_name <> 'email' order by column_name`)).map(r => r.column_name);
+
+  test('player_deleted: no email, every other player field, opening stats and audit metadata intact', async () => {
+    await inTx(db, async ctx => {
+      const s = await seedIds(ctx.db);
+      const x = await addLinkedUser(ctx, 'player.x', { league: s.la, team: s.green });   // linked account
+      await setOpening(ctx, 'organiser', s.p.p05, { played: 8, wins: 5, losses: 3 });
+      const cases = [
+        { pid: s.p.p05, email: 'p05.private@example.test', participants: null },
+        { pid: x.pid, email: 'player.x@rackstats.test', participants: [x.uid] }
+      ];
+      const cols = await playerColumnsWithoutEmail(ctx);
+      for (const c of cases) {
+        await q(ctx, 'update public.players set email = $2 where id = $1', [c.pid, c.email]);
+        const [{ row, opening, user_id }] = await q(ctx, `select to_jsonb(p) - 'email' as row, p.user_id,
+          (select to_jsonb(o) from public.player_opening_stats o where o.player_id = p.id) as opening
+          from public.players p where p.id = $1`, [c.pid]);
+        assert.equal((await q(ctx, 'select email from public.players where id = $1', [c.pid]))[0].email, c.email, 'email was set');
+
+        await ctx.as('organiser', d => d.query('delete from public.players where id = $1', [c.pid]));
+
+        const rows = await q(ctx, `select league_id, fixture_type, fixture_id, submission_id, actor_user_id, actor_role, reason,
+          participant_user_ids, details from public.result_audit_log where action = 'player_deleted' and details->'player'->>'id' = $1`, [c.pid]);
+        assert.equal(rows.length, 1);
+        const r = rows[0];
+        assert.equal(JSON.stringify(r).includes(c.email), false, 'email appears nowhere in the audit row');
+        assert.equal('email' in r.details.player, false);
+        assert.deepEqual(Object.keys(r.details).sort(), ['opening', 'player']);
+        assert.deepEqual(Object.keys(r.details.player).sort(), cols);
+        assert.deepEqual(r.details.player, row);
+        assert.deepEqual(r.details.opening, opening);
+        assert.deepEqual(r.participant_user_ids, c.participants ?? (user_id ? [user_id] : []));
+        assert.deepEqual([r.league_id, r.fixture_type, r.fixture_id, r.submission_id, r.actor_user_id, r.actor_role, r.reason],
+                         [s.la, null, null, null, s.u.organiser, 'organiser', null]);
+      }
+      assert.equal((await q(ctx, "select (details->'opening'->>'wins')::int as w from public.result_audit_log where action = 'player_deleted' and details->'player'->>'id' = $1", [s.p.p05]))[0].w, 5);
+    });
+  });
+
+  test('league_deleted: no player email, every other player field, league, counts and opening stats intact', async () => {
+    await inTx(db, async ctx => {
+      const { s, versions } = await richHistory(ctx);   // includes an archived player and changed opening stats
+      await q(ctx, "update public.players set email = 'private-' || id::text || '@example.test' where league_id = $1", [s.la]);
+      const emails = (await q(ctx, 'select email from public.players where league_id = $1', [s.la])).map(r => r.email);
+      assert.ok(emails.length > 0 && emails.every(e => e.endsWith('@example.test')));
+      const expectedPlayers = (await q(ctx, `select jsonb_build_object('player', to_jsonb(p) - 'email',
+          'opening', (select to_jsonb(o) from public.player_opening_stats o where o.player_id = p.id)) as j
+        from public.players p where p.league_id = $1 order by p.id`, [s.la])).map(r => r.j);
+      const [{ league, counts }] = await q(ctx, `select to_jsonb(l) as league, jsonb_build_object(
+          'challenges', (select count(*) from public.challenges where league_id = l.id),
+          'matches', (select count(*) from public.matches where league_id = l.id),
+          'result_versions', (select count(*) from public.match_result_submissions where league_id = l.id),
+          'players', (select count(*) from public.players where league_id = l.id)) as counts
+        from public.leagues l where l.id = $1`, [s.la]);
+      const cols = await playerColumnsWithoutEmail(ctx);
+
+      await ctx.priv(d => d.query('delete from public.leagues where id = $1', [s.la]));
+
+      const rows = await q(ctx, "select actor_role, participant_user_ids, details from public.result_audit_log where action = 'league_deleted' and league_id = $1", [s.la]);
+      assert.equal(rows.length, 1);
+      const r = rows[0];
+      const text = JSON.stringify(r);
+      for (const e of emails) assert.equal(text.includes(e), false, `email ${e} appears in the league_deleted row`);
+      assert.deepEqual(Object.keys(r.details).sort(), ['counts', 'league', 'players']);
+      assert.equal(r.details.players.length, expectedPlayers.length);
+      for (const p of r.details.players) {
+        assert.equal('email' in p.player, false);
+        assert.deepEqual(Object.keys(p.player).sort(), cols);
+      }
+      assert.deepEqual(r.details.players, expectedPlayers);
+      assert.deepEqual(r.details.league, league);
+      assert.deepEqual(r.details.counts, counts);
+      assert.deepEqual(r.participant_user_ids, []);
+      assert.equal(r.actor_role, 'system');
+      // The rest of the league deletion behaviour is unchanged.
+      assert.equal(await n(ctx, "select count(*)::int as n from public.result_audit_log where action = 'submission_deleted' and league_id = $1", [s.la]), versions.length);
+      assert.equal(await n(ctx, "select count(*)::int as n from public.result_audit_log where action = 'player_deleted' and league_id = $1", [s.la]), 0);
+      assert.equal(await n(ctx, 'select count(*)::int as n from public.players where league_id = $1', [s.la]), 0);
+      // No email address anywhere in the audit log.
+      assert.equal(await n(ctx, "select count(*)::int as n from public.result_audit_log where details::text like '%@example.test%' or details::text like '%\"email\"%'"), 0);
+    });
+  });
+
+  test('the history guard still blocks deleting a player with results, and writes no audit row', async () => {
+    await inTx(db, async ctx => {
+      const s = await seedIds(ctx.db);
+      await approved1v1(ctx, await newChallenge(ctx, { league: s.la, a: s.p.a, b: s.p.b }), 5, 3);
+      await assert.rejects(ctx.priv(d => d.query('delete from public.players where id = $1', [s.p.b])), /Archive the player instead/);
+      assert.equal(await n(ctx, "select count(*)::int as n from public.result_audit_log where action = 'player_deleted'"), 0);
+    });
+  });
+});
