@@ -14,12 +14,24 @@ export const MIGRATION_0002 = repoFile('supabase/migrations/0002_results_schema.
 export const MIGRATION_0003 = repoFile('supabase/migrations/0003_results_functions.sql');
 export const MIGRATION_0004 = repoFile('supabase/migrations/0004_results_enable.sql');
 export const MIGRATION_0005 = repoFile('supabase/migrations/0005_results_audit_privacy.sql');
+// Hardening (0007–0009) and players column privacy (0010). 0006 is retired
+// (never-applied draft, replaced by 0010).
+export const MIGRATION_0007 = repoFile('supabase/migrations/0007_revoke_elevated_table_privileges.sql');
+export const MIGRATION_0008 = repoFile('supabase/migrations/0008_function_privileges.sql');
+export const MIGRATION_0009 = repoFile('supabase/migrations/0009_default_privileges.sql');
+export const MIGRATION_0010 = repoFile('supabase/migrations/0010_players_column_privacy.sql');
 export const DOWN_0002 = repoFile('supabase/rollback/0002_down.sql');
 export const DOWN_0003 = repoFile('supabase/rollback/0003_down.sql');
 export const DOWN_0004 = repoFile('supabase/rollback/0004_down.sql');
 export const DOWN_0005 = repoFile('supabase/rollback/0005_down.sql');
+export const DOWN_0007 = repoFile('supabase/rollback/0007_down.sql');
+export const DOWN_0008 = repoFile('supabase/rollback/0008_down.sql');
+export const DOWN_0009 = repoFile('supabase/rollback/0009_down.sql');
+export const DOWN_0010 = repoFile('supabase/rollback/0010_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
+// Privilege hardening, independent of the result workflow (H1, H3, H4).
+export const HARDENING = [MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];
@@ -144,4 +156,38 @@ export async function asUser(db, name, fn) {
   } finally {
     await db.exec('rollback');
   }
+}
+
+// Every privilege in public and rackstats_private as a sorted list of strings
+// (order-insensitive): table, column, function, schema and default privileges,
+// plus function search_path settings. Used to prove that a migration changes
+// exactly what it should and that its rollback restores the previous state.
+export async function privilegeSnapshot(db) {
+  return (await db.query(`
+    with g(oid, name) as (select 0::oid, 'PUBLIC' union all select oid, rolname::text from pg_roles)
+    select 'table ' || n.nspname || '.' || c.relname || ' ' || g.name || ' ' || x.privilege_type || ' grantable=' || x.is_grantable as k
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace,
+           aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x join g on g.oid = x.grantee
+     where n.nspname in ('public', 'rackstats_private') and c.relkind in ('r', 'v', 'm', 'p', 'S')
+    union all
+    select 'column ' || c.relname || '.' || a.attname || ' ' || g.name || ' ' || x.privilege_type
+      from pg_attribute a join pg_class c on c.oid = a.attrelid, aclexplode(a.attacl) x join g on g.oid = x.grantee
+     where c.relnamespace = 'public'::regnamespace and a.attnum > 0
+    union all
+    select 'function ' || p.oid::regprocedure::text || ' ' || g.name || ' ' || x.privilege_type
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace,
+           aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x join g on g.oid = x.grantee
+     where n.nspname in ('public', 'rackstats_private')
+    union all
+    select 'config ' || p.oid::regprocedure::text || ' ' || coalesce(array_to_string(p.proconfig, ','), 'none')
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('public', 'rackstats_private')
+    union all
+    select 'schema ' || n.nspname || ' ' || g.name || ' ' || x.privilege_type
+      from pg_namespace n, aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) x join g on g.oid = x.grantee
+     where n.nspname in ('public', 'rackstats_private')
+    union all
+    select 'default ' || d.defaclrole::regrole::text || ' ' || coalesce(nullif(d.defaclnamespace, 0)::regnamespace::text, '(all schemas)')
+           || ' ' || d.defaclobjtype::text || ' ' || g.name || ' ' || x.privilege_type
+      from pg_default_acl d, aclexplode(d.defaclacl) x join g on g.oid = x.grantee
+    order by 1`)).rows.map(r => r.k);
 }

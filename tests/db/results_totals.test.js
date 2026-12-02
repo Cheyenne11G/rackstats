@@ -131,7 +131,7 @@ describe('opening stats for every player (R2)', () => {
       const row = await playerRow(ctx, s.p.a);
       // Same shape as the frontend edit-player payload (src/RackStats.jsx).
       await ctx.as('organiser', d => d.query(
-        `update public.players set name = 'Renamed A', team_id = $2, email = null, rank = 3, played = $3, wins = $4, losses = $5,
+        `update public.players set name = 'Renamed A', team_id = $2, rank = 3, played = $3, wins = $4, losses = $5,
            frames_won = $6, frames_lost = $7, golden_breaks = $8, run_out_bnf = $9, dry_breaks = $10, successful_breaks = $11,
            pots_made = $12, shots_taken = $13 where id = $1`,
         [s.p.a, s.red, row.played, row.wins, row.losses, row.frames_won, row.frames_lost, row.golden_breaks,

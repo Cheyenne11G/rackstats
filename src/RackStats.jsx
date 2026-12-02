@@ -158,6 +158,10 @@ async function loadUserLeagues(userId) {
   );
 }
 
+// Columns the app reads from `players`. Explicit (never '*') so that private
+// columns such as email are not sent to the browser.
+const PLAYER_COLUMNS='id,league_id,name,team_id,rank,played,wins,losses,frames_won,frames_lost,golden_breaks,run_out_bnf,dry_breaks,successful_breaks,pots_made,shots_taken,avatar,form';
+
 // Maps a Supabase `players` row to the UI player shape.
 // Used by loadLeagueData and by Add Player, so both produce identical objects.
 function mapPlayerRow(row){
@@ -177,7 +181,6 @@ function mapPlayerRow(row){
     successfulBreaks:Number(row.successful_breaks)||0,
     potsMade:Number(row.pots_made)||0,
     shotsTaken:Number(row.shots_taken)||0,
-    email:row.email||'',
     avatar:row.avatar||'',
     form:Array.isArray(row.form)?row.form:[]
   };
@@ -193,7 +196,7 @@ const numOr = (value, fallback = 0) => {
 
 async function loadLeagueData(leagueId){
   const [playersResult,teamsResult,venuesResult,matchesResult,challengesResult] = await Promise.all([
-    supabase.from('players').select('*').eq('league_id',leagueId),
+    supabase.from('players').select(PLAYER_COLUMNS).eq('league_id',leagueId),
     supabase.from('teams').select('*').eq('league_id',leagueId),
     supabase.from('venues').select('*').eq('league_id',leagueId),
     supabase.from('matches').select('*').eq('league_id',leagueId),
@@ -1245,7 +1248,6 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
   const playerPayload={
     name,
     team_id:team.id,
-    email:(v.email||'').trim()||null,
     rank:numOr(v.rank,item.rank),
     played:numOr(v.played,item.played),
     wins:numOr(v.wins,item.wins),
@@ -1267,7 +1269,7 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
       .update(playerPayload)
       .eq('id',item.id)
       .eq('league_id',leagueId)
-      .select();
+      .select(PLAYER_COLUMNS);
 
     if(error){setToast('Could not update player: '+error.message);return;}
 
@@ -1322,10 +1324,9 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
         league_id:leagueId,
         team_id:team.id,
         name,
-        email:(v.email||'').trim()||null,
         rank:numOr(v.rank,players.length+1)
       })
-      .select()
+      .select(PLAYER_COLUMNS)
       .single();
 
     if(error){setToast('Could not add player: '+error.message);return;}
@@ -1443,8 +1444,8 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
     const field=(label,name,def='',type='text',opts=null,required=false)=><label className="form-field"><span>{label}</span>{opts?<select name={name} defaultValue={def} required={required}>{opts.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input name={name} type={type} defaultValue={def} required={required}/>}</label>;
     let title='';let fields=[];
     if(baseKind==='match'||baseKind==='challenge'){const ch=baseKind==='challenge';title=(isEdit?'Edit ':'New ')+(ch?'1v1 fixture':'team fixture');fields=[field('Date & time','date',item.date||'2026-10-24T18:00','datetime-local',null,true),...(ch?[field('Player A','playerAId',item.playerAId||players[0]?.id,'text',players.map(p=>({value:p.id,label:p.name})),true),field('Player B','playerBId',item.playerBId||players[1]?.id,'text',players.map(p=>({value:p.id,label:p.name})),true),field('Race to','raceTo',item.raceTo||5,'number')]:[field('Home team','homeId',item.homeId||teams[0]?.id,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Away team','awayId',item.awayId||teams[1]?.id,'text',teams.map(t=>({value:t.id,label:t.name})),true)]),field('Venue','venueId',item.venueId||data.venues[0]?.id,'text',data.venues.map(v=>({value:v.id,label:v.name})),true),field('Table number','table',item.table||1,'number'),field('Queue position','queue',item.queue||1,'number'),field('Status','status',item.status||'Upcoming','text',['Upcoming','In Progress','Finished'].map(s=>({value:s,label:s}))),...(ch?[field('Player A score','scoreA',item.scoreA||0,'number'),field('Player B score','scoreB',item.scoreB||0,'number')]:[field('Home score','homeScore',item.homeScore||0,'number'),field('Away score','awayScore',item.awayScore||0,'number'),field('Notes','note',item.note||'League fixture')])];}
-    else if(kind==='player'){title='Add player';fields=[field('Full name','name','','text',null,true),field('Team','teamId',teams[0]?.id,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Email','email'),field('Ranking','rank',players.length+1,'number')];}
-    else if(kind==='edit-player'){title='Edit player';fields=[field('Full name','name',item.name,'text',null,true),field('Team','teamId',item.teamId,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Email','email',item.email),field('Ranking','rank',item.rank,'number'),field('Matches played','played',item.played,'number'),field('Wins','wins',item.wins,'number'),field('Losses','losses',item.losses,'number'),field('Frames won','framesWon',item.framesWon,'number'),field('Frames lost','framesLost',item.framesLost,'number'),field('Golden breaks','goldenBreaks',item.goldenBreaks,'number'),field('Run out BnF','runOutBnF',item.runOutBnF,'number'),field('Dry breaks','dryBreaks',item.dryBreaks,'number'),field('Successful breaks','successfulBreaks',item.successfulBreaks,'number'),field('Pots made','potsMade',item.potsMade,'number'),field('Shots taken','shotsTaken',item.shotsTaken,'number')];}
+    else if(kind==='player'){title='Add player';fields=[field('Full name','name','','text',null,true),field('Team','teamId',teams[0]?.id,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Ranking','rank',players.length+1,'number')];}
+    else if(kind==='edit-player'){title='Edit player';fields=[field('Full name','name',item.name,'text',null,true),field('Team','teamId',item.teamId,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Ranking','rank',item.rank,'number'),field('Matches played','played',item.played,'number'),field('Wins','wins',item.wins,'number'),field('Losses','losses',item.losses,'number'),field('Frames won','framesWon',item.framesWon,'number'),field('Frames lost','framesLost',item.framesLost,'number'),field('Golden breaks','goldenBreaks',item.goldenBreaks,'number'),field('Run out BnF','runOutBnF',item.runOutBnF,'number'),field('Dry breaks','dryBreaks',item.dryBreaks,'number'),field('Successful breaks','successfulBreaks',item.successfulBreaks,'number'),field('Pots made','potsMade',item.potsMade,'number'),field('Shots taken','shotsTaken',item.shotsTaken,'number')];}
     else if(kind==='team'){title='Add team';fields=[field('Team name','name','','text',null,true),field('League','leagueId',activeLeague,'text',data.leagues.map(l=>({value:l.id,label:l.name})),true)];}
     else if(kind==='edit-team'){title='Edit team';fields=[field('Team name','name',item.name,'text',null,true),field('League','leagueId',item.leagueId,'text',data.leagues.map(l=>({value:l.id,label:l.name})),true),field('Played','played',item.played,'number'),field('Wins','wins',item.wins,'number'),field('Losses','losses',item.losses,'number'),field('Points','points',item.points,'number')];}
     else if(baseKind==='league'||baseKind==='edit-league'){title=isEdit?'Edit league':'Add league';fields=[field('League name','name',item.name||'','text',null,true),field('Season','season',item.season||'2026 Season')];}
