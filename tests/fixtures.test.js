@@ -2,7 +2,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  FIXTURE_STATUSES, toUiStatus, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildFixtureWrite, fixtureSelectOptions
+  FIXTURE_STATUSES, toUiStatus, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildFixtureWrite, fixtureSelectOptions,
+  fixtureVenueOptions, isServerId, UNSAVED_VENUE_ERROR
 } from '../src/fixtures.js';
 
 const L = '11111111-1111-4111-8111-111111111111';
@@ -208,5 +209,55 @@ describe('F2: blank or missing venue, team and player selections stay as they ar
   test('new fixtures still require two listed teams or players', () => {
     assert.match(buildFixtureWrite({ ...ctx, isChallenge: false, form: teamForm({ awayId: '' }) }).error, /two teams/);
     assert.match(buildFixtureWrite({ ...ctx, isChallenge: true, form: oneForm({ playerBId: '' }) }).error, /two players/);
+  });
+});
+
+describe('unsaved (browser-only) venues are never written to a fixture', () => {
+  // Admin → Add venue keeps a new venue in this browser only, with a short
+  // local id (uid(): 7 base-36 characters). Writing it to matches.venue_id
+  // failed with "invalid input syntax for type uuid".
+  const LOCAL = 'oc9f0li';
+  const withLocal = { ...ctx, venues: [...venues, { id: LOCAL, name: 'New hall (unsaved)' }] };
+  const current = mapMatchRow({ id: 'cccccccc-0000-4000-8000-000000000001', league_id: L, match_date: '2026-12-05T17:30:00Z',
+    home_team_id: T1, away_team_id: T2, home_score: 0, away_score: 0, venue_id: V1, table_number: '2', queue: 1,
+    status: 'scheduled', race_to: 3, games_count: 5 });
+  const editForm = over => ({ date: toDateTimeLocal(current.date), homeId: T1, awayId: T2, venueId: V1, raceTo: '3', gamesCount: '5',
+    table: '2', queue: '1', status: 'Upcoming', homeScore: '0', awayScore: '0', ...over });
+
+  test('the message is exact', () => {
+    assert.equal(UNSAVED_VENUE_ERROR, 'This venue has not been saved to the server yet. Choose another venue.');
+  });
+
+  test('creating a team fixture or a 1v1 with an unsaved venue is refused', () => {
+    assert.deepEqual(buildFixtureWrite({ ...withLocal, isChallenge: false, form: teamForm({ venueId: LOCAL }) }), { error: UNSAVED_VENUE_ERROR });
+    assert.deepEqual(buildFixtureWrite({ ...withLocal, isChallenge: true, form: oneForm({ venueId: LOCAL }) }), { error: UNSAVED_VENUE_ERROR });
+  });
+
+  test('editing a fixture to use an unsaved venue is refused', () => {
+    assert.deepEqual(buildFixtureWrite({ ...withLocal, isChallenge: false, form: editForm({ venueId: LOCAL }), current }), { error: UNSAVED_VENUE_ERROR });
+  });
+
+  test('a saved venue (UUID) is accepted for new and edited fixtures', () => {
+    assert.equal(buildFixtureWrite({ ...withLocal, isChallenge: false, form: teamForm({ venueId: V1 }) }).values.venue_id, V1);
+    const V2 = '44444444-4444-4444-8444-444444444442';
+    const two = { ...withLocal, venues: [...withLocal.venues, { id: V2, name: 'Annex' }] };
+    assert.deepEqual(buildFixtureWrite({ ...two, isChallenge: false, form: editForm({ venueId: V2 }), current }).values, { venue_id: V2 });
+  });
+
+  test("editing other fields keeps the fixture's saved venue unchanged (not sent)", () => {
+    const w = buildFixtureWrite({ ...withLocal, isChallenge: false, form: editForm({ queue: '4', table: '3' }), current });
+    assert.deepEqual(w.values, { table_number: '3', queue: 4 });
+    assert.ok(!('venue_id' in w.values));
+  });
+
+  test('the fixture Venue dropdown lists only saved venues', () => {
+    assert.deepEqual(fixtureVenueOptions(withLocal.venues), [{ value: V1, label: 'Hall' }]);
+    assert.deepEqual(fixtureVenueOptions([]), []);
+    assert.deepEqual(fixtureVenueOptions(undefined), []);
+    // With the edit form's extra options, the unsaved venue still never appears.
+    const opts = fixtureSelectOptions(fixtureVenueOptions(withLocal.venues), V1, { isEdit: true });
+    assert.ok(!opts.some(o => o.value === LOCAL));
+    assert.equal(isServerId(LOCAL), false);
+    assert.equal(isServerId(V1), true);
   });
 });

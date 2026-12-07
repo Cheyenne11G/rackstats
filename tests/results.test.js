@@ -293,6 +293,34 @@ describe('loader: separate state, stale responses ignored, never rejects', () =>
     assert.deepEqual(rec.detail.at(-1), IDLE_RESULT_DETAIL);
   });
 
+  test('quiet reload (after a submission): no loading state, details kept, still protected from stale responses', async () => {
+    const rows = [versionRow(1)];
+    const d = deferred();
+    const client = createSupabaseMock(call => (call.table === 'match_result_submissions' ? { data: rows, error: null } : d.promise));
+    const rec = recorder();
+    const loader = createResultsLoader(client, rec);
+    await loader.loadLeague(L);
+    const detail = loader.loadDetail({ leagueId: L, key: 'k', submissionIds: [V(1)] });
+    const before = { results: rec.results.length, detail: rec.detail.length };
+    rows.push(versionRow(2, { status: 'pending_confirmation' }));
+    const state = await loader.loadLeague(L, { quiet: true });
+    assert.deepEqual(rec.results.slice(before.results).map(s => s.status), ['ready']);   // no 'loading'
+    assert.equal(rec.detail.length, before.detail);                                       // details untouched
+    assert.deepEqual(state.versions.map(v => v.id), [V(1), V(2)]);
+    d.resolve({ data: [], error: null });
+    assert.equal((await detail).key, 'k');                                                // in-flight details still apply
+    // A league switch still makes a quiet reload stale.
+    const slow = deferred();
+    const client2 = createSupabaseMock(() => slow.promise);
+    const rec2 = recorder();
+    const loader2 = createResultsLoader(client2, rec2);
+    const quiet = loader2.loadLeague(L, { quiet: true });
+    loader2.reset();
+    slow.resolve({ data: rows, error: null });
+    assert.equal(await quiet, null);
+    assert.deepEqual(rec2.results.at(-1), IDLE_RESULTS);
+  });
+
   test('a slow detail response for another fixture is ignored', async () => {
     const pending = { [V(1)]: deferred(), [V(2)]: deferred() };
     const client = createSupabaseMock(call => pending[call.filters[1][2][0]].promise);

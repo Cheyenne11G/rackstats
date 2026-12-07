@@ -5,10 +5,15 @@
 // respond(call) once, where call = { table, columns, filters, order }.
 // respond may return { data, error }, a promise of it, or throw (a network
 // failure surfaced as a rejected fetch). Every call is recorded in `calls`.
-export function createSupabaseMock(respond = () => ({ data: [], error: null })) {
+// RPCs are refused unless an `rpc(name, args)` responder is given (opt-in, so
+// read-only code is still proven never to call one); they are recorded in
+// `rpcCalls` and resolve like supabase-js: { data, error }.
+export function createSupabaseMock(respond = () => ({ data: [], error: null }), { rpc = null } = {}) {
   const calls = [];
+  const rpcCalls = [];
   const client = {
     calls,
+    rpcCalls,
     from(table) {
       const call = { table, columns: null, filters: [], order: [] };
       const builder = {
@@ -23,7 +28,11 @@ export function createSupabaseMock(respond = () => ({ data: [], error: null })) 
       };
       return builder;
     },
-    rpc(name) { throw new Error(`unexpected rpc ${name}: the results data layer is read-only`); }
+    rpc(name, args) {
+      if (!rpc) throw new Error(`unexpected rpc ${name}: the results data layer is read-only`);
+      rpcCalls.push({ name, args });
+      return Promise.resolve().then(() => rpc(name, args));
+    }
   };
   return client;
 }
@@ -42,5 +51,9 @@ export const ERRORS = {
   missingColumn: { code: '42703', message: 'column match_result_submissions.created_via does not exist' },
   permission: { code: '42501', message: 'permission denied for table match_result_submissions' },
   network: { code: '', message: 'TypeError: Failed to fetch', details: '', hint: '' },
-  jwt: { code: 'PGRST301', message: 'JWT expired' }
+  jwt: { code: 'PGRST301', message: 'JWT expired' },
+  raised: message => ({ code: 'P0001', message, details: null, hint: null }),
+  missingFunction: { code: 'PGRST202', message: 'Could not find the function public.submit_match_result(...) in the schema cache' },
+  undefinedFunction: { code: '42883', message: 'function public.submit_match_result(uuid, uuid, integer, integer, jsonb, jsonb) does not exist' },
+  rpcPermission: { code: '42501', message: 'permission denied for function submit_match_result' }
 };

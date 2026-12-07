@@ -34,6 +34,13 @@ export function toDateTimeLocal(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// Server (Supabase) row ids are UUIDs. Records created only in this browser
+// (for example a venue added through Admin → Add venue, which is not saved to
+// the server) have short local ids and must never be written to a fixture.
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isServerId = value => typeof value === 'string' && UUID_PATTERN.test(value);
+export const UNSAVED_VENUE_ERROR = 'This venue has not been saved to the server yet. Choose another venue.';
+
 // NULL (not set) stays null; anything else must be a positive whole number.
 const positiveOrNull = value => {
   if (value === null || value === undefined || value === '') return null;
@@ -140,6 +147,7 @@ export function buildFixtureWrite({ isChallenge, form, current = null, leagueId,
   if (venueId && !venues.some(v => v.id === venueId) && !(isEdit && venueId === (current.venueId || null))) {
     return { error: 'please choose a venue in this league.' };
   }
+  if (venueId && !isServerId(venueId)) return { error: UNSAVED_VENUE_ERROR };
 
   const tableNo = parseWhole(form.table, 'Table number', { min: 1 });
   if (tableNo.error) return { error: tableNo.error };
@@ -220,6 +228,11 @@ export function buildFixtureWrite({ isChallenge, form, current = null, leagueId,
   }
   return Object.keys(values).length ? { table, values } : { table, values, unchanged: true };
 }
+
+// Venue options for the fixture form: only venues saved to the server, so a
+// browser-only venue (local id) cannot be chosen.
+export const fixtureVenueOptions = venues =>
+  (venues || []).filter(v => isServerId(v.id)).map(v => ({ value: v.id, label: v.name }));
 
 // Options for the venue / team / player <select>s of the fixture form.
 // New fixture: just the list (the form preselects the first entries, as before).

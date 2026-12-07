@@ -260,17 +260,23 @@ export const IDLE_RESULT_DETAIL = Object.freeze({ status: 'idle', key: '', error
 export function createResultsLoader(client, { onResults, onDetail }) {
   let leagueSeq = 0;
   let detailSeq = 0;
+  let epoch = 0; // bumped by reset and non-quiet loads: details from before are stale
   return {
     reset() {
-      leagueSeq++; detailSeq++;
+      leagueSeq++; detailSeq++; epoch++;
       onResults(IDLE_RESULTS);
       onDetail(IDLE_RESULT_DETAIL);
     },
-    async loadLeague(leagueId) {
+    // quiet: refresh in place (after a submission). The current state stays
+    // on screen until the new one arrives, and loaded details are kept: if the
+    // version list changes, Match details requests new details itself.
+    async loadLeague(leagueId, { quiet = false } = {}) {
       const seq = ++leagueSeq;
-      detailSeq++;
-      onDetail(IDLE_RESULT_DETAIL);
-      onResults({ ...IDLE_RESULTS, status: 'loading', leagueId });
+      if (!quiet) {
+        detailSeq++; epoch++;
+        onDetail(IDLE_RESULT_DETAIL);
+        onResults({ ...IDLE_RESULTS, status: 'loading', leagueId });
+      }
       const r = await fetchLeagueResultVersions(client, leagueId).catch(err => ({ status: 'error', error: errorText(err), versions: [] }));
       if (seq !== leagueSeq) return null;
       const state = { status: r.status, leagueId, error: r.error || null, versions: r.versions, groups: groupResultVersions(r.versions) };
@@ -279,10 +285,10 @@ export function createResultsLoader(client, { onResults, onDetail }) {
     },
     async loadDetail({ leagueId, key, submissionIds }) {
       const seq = ++detailSeq;
-      const league = leagueSeq;
+      const at = epoch;
       onDetail({ ...IDLE_RESULT_DETAIL, status: 'loading', key });
       const r = await fetchResultDetail(client, { leagueId, submissionIds }).catch(err => ({ status: 'error', error: errorText(err), bySubmission: {} }));
-      if (seq !== detailSeq || league !== leagueSeq) return null;
+      if (seq !== detailSeq || at !== epoch) return null;
       const state = { status: r.status, key, error: r.error || null, bySubmission: r.bySubmission || {} };
       onDetail(state);
       return state;
