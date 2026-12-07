@@ -10,6 +10,7 @@ import {
 import { supabase } from './supabase';
 import { canViewLeagueMembers, canManageLeagueMembers, canManageFixtures } from './permissions.js';
 import { FIXTURE_STATUSES, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildFixtureWrite, fixtureSelectOptions } from './fixtures.js';
+import { createResultsLoader, fixtureResults, fixtureResultKey, IDLE_RESULTS, IDLE_RESULT_DETAIL } from './results.js';
 
 const initial = {
   league: "Leonardo's Guest House League",
@@ -296,6 +297,20 @@ const [signupCode,setSignupCode] = useState('');
   const [toast,setToast] = useState('');
   const [mobileMenu,setMobileMenu] = useState(false);
   const [sortMode,setSortMode] = useState('points');
+  // Results (read-only, src/results.js). Kept separate from league loading: a
+  // results failure never blocks league data, and stale responses are ignored.
+  const [resultsState,setResultsState] = useState(IDLE_RESULTS);
+  const [resultDetail,setResultDetail] = useState(IDLE_RESULT_DETAIL);
+  const resultsLoaderRef = useRef(null);
+  if(!resultsLoaderRef.current)resultsLoaderRef.current=createResultsLoader(supabase,{onResults:setResultsState,onDetail:setResultDetail});
+  const resultsLoader = resultsLoaderRef.current;
+  // Result details (games, stats lines, responses) load only while Match details is open.
+  const detailFixtureType = selectedMatch ? (selectedMatch._type==='challenge'||selectedMatch.playerAId ? 'challenge' : 'team') : '';
+  const detailVersionIds = page==='match-detail'&&selectedMatch&&resultsState.status==='ready'&&resultsState.leagueId===activeLeague
+    ? fixtureResults(resultsState.groups,detailFixtureType,selectedMatch.id).history.map(v=>v.id) : [];
+  const detailKey = detailVersionIds.length ? fixtureResultKey(detailFixtureType,selectedMatch.id)+'|'+detailVersionIds.join(',') : '';
+  const loadResultDetail = ()=>{if(detailKey)resultsLoader.loadDetail({leagueId:activeLeague,key:detailKey,submissionIds:detailVersionIds})};
+  useEffect(()=>{loadResultDetail()},[detailKey]);
   useEffect(()=>{if(user?.id&&activeLeague)writeStoredLeague(user.id,activeLeague)},[user?.id,activeLeague]);
   useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),2600);return()=>clearTimeout(t)}},[toast]);
  useEffect(() => {
@@ -423,6 +438,7 @@ useEffect(() => {
 const resetWorkspace = () => {
   workspaceRequestRef.current++;
   leagueRequestRef.current++;
+  resultsLoader.reset();
   setData(emptyData);
   setActiveLeague('');
   setLeagueMembers([]);
@@ -453,6 +469,7 @@ const reloadLeague = async leagueId => {
   }
 
   const requestId = ++leagueRequestRef.current;
+  resultsLoader.reset();
 
   setActiveLeague(leagueId);
   setData(d => ({ ...d, ...emptyLeagueData }));
@@ -464,6 +481,9 @@ const reloadLeague = async leagueId => {
     const leagueData = await loadLeagueData(leagueId);
     if (requestId !== leagueRequestRef.current) return false;
     setData(d => ({ ...d, ...emptyLeagueData, ...leagueData }));
+    // Results load separately and never affect this result; the loader never
+    // rejects and ignores its response if another league is loaded meanwhile.
+    void resultsLoader.loadLeague(leagueId);
     return true;
   } catch (err) {
     if (requestId !== leagueRequestRef.current) return false;
@@ -482,6 +502,7 @@ const reloadLeague = async leagueId => {
 const loadUserWorkspace = async (userId, preferredLeagueId) => {
   const requestId = ++workspaceRequestRef.current;
   leagueRequestRef.current++;
+  resultsLoader.reset();
 
   setWorkspaceLoading(true);
   setWorkspaceError('');
@@ -856,7 +877,33 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
 
   const renderNight=()=>{const venueMatches=[...data.matches.filter(m=>m.venueId===venueFilter),...data.challenges.filter(m=>m.venueId===venueFilter)].sort((a,b)=>(a.table||99)-(b.table||99)||(a.queue||99)-(b.queue||99));const tables=venueBy(venueFilter)?.tables||0;return <div className="page-stack"><SectionTitle eyebrow="LIVE VENUE VIEW" title="Match night" sub="See what's playing and what's coming up on every table." action={<select className="select" value={venueFilter} onChange={e=>setVenueFilter(e.target.value)}>{data.venues.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select>}/><div className="night-banner"><div className="night-pulse"/><div><span className="eyebrow">MATCH NIGHT</span><h2>{venueBy(venueFilter)?.name||'Select venue'}</h2><p>{tables} tables · {venueMatches.filter(m=>m.status==='In Progress').length} matches in progress</p></div><div className="night-date">{new Date().toLocaleDateString('en-ZA',{weekday:'short',day:'numeric',month:'short'})}</div></div><div className="table-grid">{Array.from({length:tables},(_,i)=>i+1).map(n=>{const rows=venueMatches.filter(m=>m.table===n);const now=rows.find(m=>m.status==='In Progress');const next=rows.filter(m=>m.status==='Upcoming').sort((a,b)=>(a.queue||99)-(b.queue||99))[0];return <div className="pool-table-card" key={n}><div className="pool-table-head"><div className="table-number">T{String(n).padStart(2,'0')}</div><div><strong>Table {n}</strong><small>{now?'Currently playing':next?'Next match queued':'Table available'}</small></div><span className={cx('table-state',now?'state-live':next?'state-next':'state-free')}>{now?'LIVE':next?'QUEUED':'FREE'}</span></div>{now?<div className="playing-match"><div className="playing-label"><span className="status-dot live"/>NOW PLAYING</div><strong>{now.playerAId?`${playerBy(now.playerAId)?.name} vs ${playerBy(now.playerBId)?.name}`:`${teamBy(now.homeId)?.name} vs ${teamBy(now.awayId)?.name}`}</strong><div className="playing-score">{now.homeScore??now.scoreA??0}<span>:</span>{now.awayScore??now.scoreB??0}</div><div className="playing-actions"><button onClick={()=>openMatch(now,now.playerAId?'challenge':'team')}>Score details <ArrowRight size={13}/></button><button className="finish-btn" onClick={()=>finishMatch(now,now.playerAId?'challenge':'team')}><Flag size={13}/> Finish</button></div></div>:<div className="table-empty"><div className="empty-ball"><Table2 size={19}/></div><span>No match in progress</span></div>}{next&&<div className="up-next"><span>UP NEXT</span><strong>{next.playerAId?`${playerBy(next.playerAId)?.name} vs ${playerBy(next.playerBId)?.name}`:`${teamBy(next.homeId)?.name} vs ${teamBy(next.awayId)?.name}`}</strong><small>{fmtTime(next.date)} · Queue #{next.queue||1}</small>{canManageFixtures(currentRole)&&<button onClick={()=>startMatch(next,next.playerAId?'challenge':'team')}><Play size={12} fill="currentColor"/> Start match</button>}</div>}</div>})}</div><div className="callout"><div className="callout-icon"><ListOrdered size={20}/></div><div><strong>Queue controls</strong><p>Starting a match marks it as in progress. Finishing it promotes the next queued fixture on that table.</p></div><button onClick={()=>{setPage('admin');setAdminTab('Matches')}}>Manage queues <ArrowRight size={15}/></button></div></div>};
 
-  const renderDetail=()=>{const m=selectedMatch;if(!m)return <Empty icon={CalendarDays} title="No match selected" text="Choose a match to see details."/>;const ch=m._type==='challenge'||!!m.playerAId;const a=ch?playerBy(m.playerAId):teamBy(m.homeId),b=ch?playerBy(m.playerBId):teamBy(m.awayId);const sa=ch?m.scoreA:m.homeScore,sb=ch?m.scoreB:m.awayScore;const status=m.status;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('matches')}><ChevronLeft size={16}/> Back to matches</button><div className="detail-hero"><div className="detail-meta"><span className={cx('status-pill',status==='In Progress'?'live-pill':status==='Finished'?'finished-pill':'upcoming-pill')}>{status}</span><span>{ch?'1V1 CHALLENGE':'TEAM FIXTURE'}</span><span>·</span><span>{fmtFull(m.date)}</span></div><div className="detail-teams"><div><div className="detail-mark">{ch?<PlayerAvatar p={a}/>:a?.name?.slice(0,2).toUpperCase()}</div><h2>{a?.name||'TBC'}</h2><small>{ch?'Challenger':'Home side'}</small></div><div className="detail-score">{status==='Upcoming'?<span>VS</span>:<><b>{sa??0}</b><i>:</i><b>{sb??0}</b></>}</div><div><div className="detail-mark">{ch?<PlayerAvatar p={b}/>:b?.name?.slice(0,2).toUpperCase()}</div><h2>{b?.name||'TBC'}</h2><small>{ch?'Opponent':'Away side'}</small></div></div><div className="detail-location"><span><MapPin size={15}/>{venueBy(m.venueId)?.name||'Venue TBC'}</span><span><Table2 size={15}/>Table {m.table||'—'}</span><span><Clock3 size={15}/>{fmtTime(m.date)}</span></div><div className="detail-actions"><button className="secondary-btn" onClick={()=>exportICS(m,ch?'challenge':'team')}><CalendarPlus size={15}/> Add to calendar</button><button className="secondary-btn" onClick={()=>sharePreview({...m,_type:ch?'challenge':'team'})}><Share2 size={15}/> Share preview</button>{status==='Upcoming'&&canManageFixtures(currentRole)&&<button className="primary-btn" onClick={()=>startMatch(m,ch?'challenge':'team')}><Play size={15}/> Start match</button>}{status==='In Progress'&&<button className="primary-btn" onClick={()=>setModal({kind:'score',item:m,type:ch?'challenge':'team'})}><Pencil size={15}/> Update score</button>}{status==='In Progress'&&<button className="secondary-btn" onClick={()=>finishMatch(m,ch?'challenge':'team')}><Flag size={15}/> Finish</button>}</div></div>{ch?<div className="panel"><SectionTitle eyebrow="CHALLENGE FORMAT" title={m.raceTo?`Race to ${m.raceTo}`:'Race to not set'}/><p className="muted-copy">Head-to-head match. Record the frame score as play progresses.</p></div>:<div className="panel"><SectionTitle eyebrow="MATCH DETAILS" title="Team scorecard"/><p className="muted-copy">{m.note||'League fixture'} · {m.raceTo?`Race to ${m.raceTo} per game`:'Race to not set'} · {m.gamesCount?`${m.gamesCount} games`:'Games count not set'} · Detailed player frame scoring and the BSA 3-player scorecard can be recorded from the scorecard module in a production backend.</p><button className="secondary-btn" onClick={()=>setModal({kind:'score',item:m,type:'team'})}><Pencil size={15}/> Edit score</button></div>}</div>};
+  // Read-only result panel for Match details. What is listed is decided by RLS:
+  // owners/organisers see every version, participants their fixtures' open
+  // versions, other members approved results only.
+  const renderResultPanel=(m,ch)=>{
+    const head=<SectionTitle eyebrow="RESULT" title="Match result" sub="Result versions recorded for this fixture (read-only)."/>;
+    if(resultsState.status==='idle'||resultsState.status==='loading'||resultsState.leagueId!==activeLeague)return <div className="panel">{head}<p className="muted-copy">Loading results…</p></div>;
+    if(resultsState.status==='unavailable')return <div className="panel">{head}<p className="muted-copy">Match results are not available on this server yet.</p></div>;
+    if(resultsState.status==='error')return <div className="panel">{head}<p className="muted-copy">Could not load results: {resultsState.error}</p><button className="secondary-btn" onClick={()=>resultsLoader.loadLeague(activeLeague)}>Try again</button></div>;
+    const fr=fixtureResults(resultsState.groups,ch?'challenge':'team',m.id);
+    if(fr.history.length===0)return <div className="panel">{head}<p className="muted-copy">No approved result is currently visible to you.</p></div>;
+    const current=[fr.approved,fr.open].filter(Boolean);
+    const earlier=fr.history.filter(v=>!current.includes(v)).reverse();
+    const detail=resultDetail.key===detailKey?resultDetail:{status:'loading',bySubmission:{}};
+    const name=id=>playerBy(id)?.name||'Unknown player';
+    const sideName=side=>side==='home'?(ch?'Player A':'Home side'):(ch?'Player B':'Away side');
+    const extra=v=>{
+      if(detail.status==='loading'||detail.status==='idle')return <small>Loading details…</small>;
+      if(detail.status==='unavailable')return <small>Result details are not available on this server yet.</small>;
+      if(detail.status==='error')return <small>Could not load result details: {detail.error} <button className="text-action" onClick={loadResultDetail}>Try again</button></small>;
+      const d=detail.bySubmission[v.id]||{games:[],responses:[]};
+      return <>{!ch&&(d.games.length?d.games.map(g=><small key={g.id}>Game {g.gameNo}: {name(g.homePlayerId)} {g.homeFrames}–{g.awayFrames} {name(g.awayPlayerId)}</small>):<small>No individual games recorded.</small>)}
+        {d.responses.map(r=><small key={r.id}>{sideName(r.side)} {r.response}{r.reason?`: ${r.reason}`:''}</small>)}</>;
+    };
+    const row=v=><div className="admin-row" key={v.id}><div className="admin-row-main"><strong>{v.statusLabel}{v.isCorrection?' · organiser correction':''}</strong><small>{v.createdAt?`Recorded ${fmtFull(v.createdAt)}`:''}{v.reviewedAt?` · reviewed ${fmtFull(v.reviewedAt)}`:''}</small>{v.status==='rejected'&&v.reviewReason&&<small>Reason: {v.reviewReason}</small>}{v.status==='reversed'&&v.reversalReason&&<small>Reversal reason: {v.reversalReason}</small>}{extra(v)}</div><div className="history-score">{v.homeScore??0}<span>–</span>{v.awayScore??0}</div></div>;
+    return <div className="panel">{head}{current.length?<div className="admin-list">{current.map(row)}</div>:<p className="muted-copy">There is no current result. Earlier versions may have been rejected, withdrawn or reversed.</p>}{earlier.length>0&&<><p className="muted-copy">Earlier versions</p><div className="admin-list">{earlier.map(row)}</div></>}</div>;
+  };
+  const renderDetail=()=>{const m=selectedMatch;if(!m)return <Empty icon={CalendarDays} title="No match selected" text="Choose a match to see details."/>;const ch=m._type==='challenge'||!!m.playerAId;const a=ch?playerBy(m.playerAId):teamBy(m.homeId),b=ch?playerBy(m.playerBId):teamBy(m.awayId);const sa=ch?m.scoreA:m.homeScore,sb=ch?m.scoreB:m.awayScore;const status=m.status;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('matches')}><ChevronLeft size={16}/> Back to matches</button><div className="detail-hero"><div className="detail-meta"><span className={cx('status-pill',status==='In Progress'?'live-pill':status==='Finished'?'finished-pill':'upcoming-pill')}>{status}</span><span>{ch?'1V1 CHALLENGE':'TEAM FIXTURE'}</span><span>·</span><span>{fmtFull(m.date)}</span></div><div className="detail-teams"><div><div className="detail-mark">{ch?<PlayerAvatar p={a}/>:a?.name?.slice(0,2).toUpperCase()}</div><h2>{a?.name||'TBC'}</h2><small>{ch?'Challenger':'Home side'}</small></div><div className="detail-score">{status==='Upcoming'?<span>VS</span>:<><b>{sa??0}</b><i>:</i><b>{sb??0}</b></>}</div><div><div className="detail-mark">{ch?<PlayerAvatar p={b}/>:b?.name?.slice(0,2).toUpperCase()}</div><h2>{b?.name||'TBC'}</h2><small>{ch?'Opponent':'Away side'}</small></div></div><div className="detail-location"><span><MapPin size={15}/>{venueBy(m.venueId)?.name||'Venue TBC'}</span><span><Table2 size={15}/>Table {m.table||'—'}</span><span><Clock3 size={15}/>{fmtTime(m.date)}</span></div><div className="detail-actions"><button className="secondary-btn" onClick={()=>exportICS(m,ch?'challenge':'team')}><CalendarPlus size={15}/> Add to calendar</button><button className="secondary-btn" onClick={()=>sharePreview({...m,_type:ch?'challenge':'team'})}><Share2 size={15}/> Share preview</button>{status==='Upcoming'&&canManageFixtures(currentRole)&&<button className="primary-btn" onClick={()=>startMatch(m,ch?'challenge':'team')}><Play size={15}/> Start match</button>}{status==='In Progress'&&<button className="primary-btn" onClick={()=>setModal({kind:'score',item:m,type:ch?'challenge':'team'})}><Pencil size={15}/> Update score</button>}{status==='In Progress'&&<button className="secondary-btn" onClick={()=>finishMatch(m,ch?'challenge':'team')}><Flag size={15}/> Finish</button>}</div></div>{renderResultPanel(m,ch)}{ch?<div className="panel"><SectionTitle eyebrow="CHALLENGE FORMAT" title={m.raceTo?`Race to ${m.raceTo}`:'Race to not set'}/><p className="muted-copy">Head-to-head match. Record the frame score as play progresses.</p></div>:<div className="panel"><SectionTitle eyebrow="MATCH DETAILS" title="Team scorecard"/><p className="muted-copy">{m.note||'League fixture'} · {m.raceTo?`Race to ${m.raceTo} per game`:'Race to not set'} · {m.gamesCount?`${m.gamesCount} games`:'Games count not set'} · Detailed player frame scoring and the BSA 3-player scorecard can be recorded from the scorecard module in a production backend.</p><button className="secondary-btn" onClick={()=>setModal({kind:'score',item:m,type:'team'})}><Pencil size={15}/> Edit score</button></div>}</div>};
 
 const renderProfile=()=>(
   <div className="page-stack">
