@@ -1,7 +1,15 @@
 // Unit tests for the UI permission rules in src/permissions.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canViewLeagueMembers, canManageLeagueMembers } from '../src/permissions.js';
+import { canViewLeagueMembers, canManageLeagueMembers, canManageFixtures } from '../src/permissions.js';
+
+test('only owners and organisers can manage (create, edit, start) fixtures', () => {
+  assert.equal(canManageFixtures('owner'), true);
+  assert.equal(canManageFixtures('organiser'), true);
+  for (const role of ['player', 'Owner', 'admin', '', null, undefined]) {
+    assert.equal(canManageFixtures(role), false, `role ${JSON.stringify(role)}`);
+  }
+});
 
 test('owners and organisers can view the member list', () => {
   assert.equal(canViewLeagueMembers('owner'), true);

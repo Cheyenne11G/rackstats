@@ -8,3 +8,7 @@ export const canViewLeagueMembers = role => role === 'owner' || role === 'organi
 // Only the league owner may change member roles or remove members
 // (enforced by update_league_member_role / remove_league_member).
 export const canManageLeagueMembers = role => role === 'owner';
+
+// Owners and organisers may create, edit and start fixtures
+// (RLS: "Owners and organisers manage league matches" / "... challenges").
+export const canManageFixtures = role => role === 'owner' || role === 'organiser';
