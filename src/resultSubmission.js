@@ -129,38 +129,45 @@ export function buildResultSubmission({ type, fixture, form, players = [] }) {
   return { args: { p_challenge_id: null, p_match_id: fixture.id, p_home_score: score.home, p_away_score: score.away, p_games: out, p_my_stats: null } };
 }
 
-// Error → what the user sees. The function's own messages (raise exception,
-// SQLSTATE P0001) are written for users and shown as they are. A missing
-// function means this database has no results workflow. Anything else
+// Error → what the user sees, shared by every result workflow call (submit,
+// respond, withdraw). The functions' own messages (raise exception, SQLSTATE
+// P0001) are written for users and shown as they are. A missing function
+// means this database has no results workflow (Live). Anything else
 // (permission, network, session, unexpected) gets a generic message; the
 // details go to the console only.
 export const GENERIC_SUBMIT_ERROR = 'Something went wrong. Please try again.';
 export const UNAVAILABLE_SUBMIT_ERROR = 'Result submission is not available on this server yet.';
 
-export function classifySubmissionError(error) {
+export function classifyResultRpcError(error, unavailableMessage = UNAVAILABLE_SUBMIT_ERROR) {
   const code = String(error?.code || '');
   if (code === 'P0001' && error?.message) return { status: 'error', message: String(error.message) };
-  if (code === 'PGRST202' || code === '42883') return { status: 'unavailable', message: UNAVAILABLE_SUBMIT_ERROR };
+  if (code === 'PGRST202' || code === '42883') return { status: 'unavailable', message: unavailableMessage };
   return { status: 'error', message: GENERIC_SUBMIT_ERROR };
 }
 
-// Calls submit_match_result. Resolves (never rejects) to
+export const classifySubmissionError = error => classifyResultRpcError(error, UNAVAILABLE_SUBMIT_ERROR);
+
+// Calls one result workflow function. Resolves (never rejects) to
 //   { status: 'ok', id } | { status: 'error' | 'unavailable', message }.
-export async function submitMatchResult(client, args, { log = console.error } = {}) {
+export async function callResultRpc(client, name, args, { log = console.error, unavailableMessage = UNAVAILABLE_SUBMIT_ERROR } = {}) {
   try {
-    const { data, error } = await client.rpc(SUBMIT_RPC, args);
+    const { data, error } = await client.rpc(name, args);
     if (error) {
-      const out = classifySubmissionError(error);
-      if (out.message !== error.message) log('submit_match_result failed:', error);
+      const out = classifyResultRpcError(error, unavailableMessage);
+      if (out.message !== error.message) log(`${name} failed:`, error);
       return out;
     }
     if (!data) {
-      log('submit_match_result returned no id');
+      log(`${name} returned no id`);
       return { status: 'error', message: GENERIC_SUBMIT_ERROR };
     }
     return { status: 'ok', id: data };
   } catch (err) {
-    log('submit_match_result failed:', err);
+    log(`${name} failed:`, err);
     return { status: 'error', message: GENERIC_SUBMIT_ERROR };
   }
 }
+
+// Calls submit_match_result.
+export const submitMatchResult = (client, args, { log = console.error } = {}) =>
+  callResultRpc(client, SUBMIT_RPC, args, { log, unavailableMessage: UNAVAILABLE_SUBMIT_ERROR });

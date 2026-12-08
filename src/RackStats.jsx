@@ -10,7 +10,8 @@ import {
 import { supabase } from './supabase';
 import { canViewLeagueMembers, canManageLeagueMembers, canManageFixtures } from './permissions.js';
 import { FIXTURE_STATUSES, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildFixtureWrite, fixtureSelectOptions, fixtureVenueOptions } from './fixtures.js';
-import { createResultsLoader, fixtureResults, fixtureResultKey, IDLE_RESULTS, IDLE_RESULT_DETAIL } from './results.js';
+import { createResultsLoader, fixtureResults, resultDetailKey, IDLE_RESULTS, IDLE_RESULT_DETAIL } from './results.js';
+import { respondToMatchResult, canRespondTo, waitingSides, disputeReasonError, OPPOSING_SIDE_NOTE } from './resultResponses.js';
 import { buildResultSubmission, submitMatchResult, submissionAvailability, teamRoster, teamScore } from './resultSubmission.js';
 
 const initial = {
@@ -312,15 +313,23 @@ const [signupCode,setSignupCode] = useState('');
   const resultsLoader = resultsLoaderRef.current;
   // Result details (games, stats lines, responses) load only while Match details is open.
   const detailFixtureType = selectedMatch ? (selectedMatch._type==='challenge'||selectedMatch.playerAId ? 'challenge' : 'team') : '';
-  const detailVersionIds = page==='match-detail'&&selectedMatch&&resultsState.status==='ready'&&resultsState.leagueId===activeLeague
-    ? fixtureResults(resultsState.groups,detailFixtureType,selectedMatch.id).history.map(v=>v.id) : [];
-  const detailKey = detailVersionIds.length ? fixtureResultKey(detailFixtureType,selectedMatch.id)+'|'+detailVersionIds.join(',') : '';
+  const detailVersions = page==='match-detail'&&selectedMatch&&resultsState.status==='ready'&&resultsState.leagueId===activeLeague
+    ? fixtureResults(resultsState.groups,detailFixtureType,selectedMatch.id).history : [];
+  const detailVersionIds = detailVersions.map(v=>v.id);
+  // The key also changes when a version's status or update time changes (a
+  // response keeps the version id), so details reload then too.
+  const detailKey = selectedMatch ? resultDetailKey(detailFixtureType,selectedMatch.id,detailVersions) : '';
   const loadResultDetail = ()=>{if(detailKey)resultsLoader.loadDetail({leagueId:activeLeague,key:detailKey,submissionIds:detailVersionIds})};
   useEffect(()=>{loadResultDetail()},[detailKey]);
   // Result submission (src/resultSubmission.js). The database decides eligibility.
   const submittingResultRef = useRef(false);
   const [submittingResult,setSubmittingResult] = useState(false);
   const [resultPreview,setResultPreview] = useState({home:0,away:0});
+  // Confirm / dispute (src/resultResponses.js). The database decides eligibility.
+  // Withdraw is not offered: the app cannot tell who submitted a result without
+  // reading private account ids, and it must only be shown to the submitter.
+  const respondingRef = useRef(false);
+  const [responding,setResponding] = useState(false);
   useEffect(()=>{if(user?.id&&activeLeague)writeStoredLeague(user.id,activeLeague)},[user?.id,activeLeague]);
   useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),2600);return()=>clearTimeout(t)}},[toast]);
  useEffect(() => {
@@ -903,16 +912,27 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
     const earlier=fr.history.filter(v=>!current.includes(v)).reverse();
     const detail=resultDetail.key===detailKey?resultDetail:{status:'loading',bySubmission:{}};
     const name=id=>playerBy(id)?.name||'Unknown player';
-    const sideName=side=>side==='home'?(ch?'Player A':'Home side'):(ch?'Player B':'Away side');
+    const sideName=side=>side==='home'?(ch?playerBy(live.playerAId)?.name||'Player A':teamBy(live.homeId)?.name||'Home side'):(ch?playerBy(live.playerBId)?.name||'Player B':teamBy(live.awayId)?.name||'Away side');
     const extra=v=>{
       if(detail.status==='loading'||detail.status==='idle')return <small>Loading details…</small>;
       if(detail.status==='unavailable')return <small>Result details are not available on this server yet.</small>;
       if(detail.status==='error')return <small>Could not load result details: {detail.error} <button className="text-action" onClick={loadResultDetail}>Try again</button></small>;
       const d=detail.bySubmission[v.id]||{games:[],responses:[]};
       return <>{!ch&&(d.games.length?d.games.map(g=><small key={g.id}>Game {g.gameNo}: {name(g.homePlayerId)} {g.homeFrames}–{g.awayFrames} {name(g.awayPlayerId)}</small>):<small>No individual games recorded.</small>)}
-        {d.responses.map(r=><small key={r.id}>{sideName(r.side)} {r.response}{r.reason?`: ${r.reason}`:''}</small>)}</>;
+        {d.responses.map(r=><small key={r.id}>{sideName(r.side)}{!ch&&r.respondedPlayerId?` (${name(r.respondedPlayerId)})`:''} {r.response==='disputed'?'disputed':'confirmed'}{r.reason?`: ${r.reason}`:''}</small>)}
+        {canRespondTo(v)&&(()=>{const waiting=waitingSides(v,d.responses);return waiting.length?<small>Waiting for {waiting.map(sideName).join(' and ')} to confirm or dispute.</small>:null})()}</>;
     };
-    const row=v=><div className="admin-row" key={v.id}><div className="admin-row-main"><strong>{v.statusLabel}{v.isCorrection?' · organiser correction':''}</strong><small>{v.createdAt?`Recorded ${fmtFull(v.createdAt)}`:''}{v.reviewedAt?` · reviewed ${fmtFull(v.reviewedAt)}`:''}</small>{v.status==='rejected'&&v.reviewReason&&<small>Reason: {v.reviewReason}</small>}{v.status==='reversed'&&v.reversalReason&&<small>Reversal reason: {v.reversalReason}</small>}{extra(v)}</div><div className="history-score">{v.homeScore??0}<span>–</span>{v.awayScore??0}</div></div>;
+    // Confirm / Dispute on the open version while it is pending only.
+    const actions=v=>{
+      if(v!==fr.open||!canRespondTo(v))return null;
+      const open=k=>setModal({kind:k,item:v,fixture:live,type});
+      return <><div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:8}}>
+        {canRespondTo(v)&&<button className="primary-btn" disabled={responding} onClick={()=>open('confirm-result')}><Check size={14}/> Confirm result</button>}
+        {canRespondTo(v)&&<button className="secondary-btn" disabled={responding} onClick={()=>open('dispute-result')}><Flag size={14}/> Dispute</button>}
+      </div>
+      <small>{OPPOSING_SIDE_NOTE}</small></>;
+    };
+    const row=v=><div className="admin-row" key={v.id}><div className="admin-row-main"><strong>{v.statusLabel}{v.isCorrection?' · organiser correction':''}</strong><small>{v.createdAt?`Recorded ${fmtFull(v.createdAt)}`:''}{v.reviewedAt?` · reviewed ${fmtFull(v.reviewedAt)}`:''}</small>{v.status==='rejected'&&v.reviewReason&&<small>Reason: {v.reviewReason}</small>}{v.status==='reversed'&&v.reversalReason&&<small>Reversal reason: {v.reversalReason}</small>}{extra(v)}{actions(v)}</div><div className="history-score">{v.homeScore??0}<span>–</span>{v.awayScore??0}</div></div>;
     return <div className="panel">{head}{current.length?<div className="admin-list">{current.map(row)}</div>:<p className="muted-copy">There is no current result. Earlier versions may have been rejected, withdrawn or reversed.</p>}{earlier.length>0&&<><p className="muted-copy">Earlier versions</p><div className="admin-list">{earlier.map(row)}</div></>}</div>;
   };
   const renderDetail=()=>{const m=selectedMatch;if(!m)return <Empty icon={CalendarDays} title="No match selected" text="Choose a match to see details."/>;const ch=m._type==='challenge'||!!m.playerAId;const a=ch?playerBy(m.playerAId):teamBy(m.homeId),b=ch?playerBy(m.playerBId):teamBy(m.awayId);const sa=ch?m.scoreA:m.homeScore,sb=ch?m.scoreB:m.awayScore;const status=m.status;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('matches')}><ChevronLeft size={16}/> Back to matches</button><div className="detail-hero"><div className="detail-meta"><span className={cx('status-pill',status==='In Progress'?'live-pill':status==='Finished'?'finished-pill':'upcoming-pill')}>{status}</span><span>{ch?'1V1 CHALLENGE':'TEAM FIXTURE'}</span><span>·</span><span>{fmtFull(m.date)}</span></div><div className="detail-teams"><div><div className="detail-mark">{ch?<PlayerAvatar p={a}/>:a?.name?.slice(0,2).toUpperCase()}</div><h2>{a?.name||'TBC'}</h2><small>{ch?'Challenger':'Home side'}</small></div><div className="detail-score">{status==='Upcoming'?<span>VS</span>:<><b>{sa??0}</b><i>:</i><b>{sb??0}</b></>}</div><div><div className="detail-mark">{ch?<PlayerAvatar p={b}/>:b?.name?.slice(0,2).toUpperCase()}</div><h2>{b?.name||'TBC'}</h2><small>{ch?'Opponent':'Away side'}</small></div></div><div className="detail-location"><span><MapPin size={15}/>{venueBy(m.venueId)?.name||'Venue TBC'}</span><span><Table2 size={15}/>Table {m.table||'—'}</span><span><Clock3 size={15}/>{fmtTime(m.date)}</span></div><div className="detail-actions"><button className="secondary-btn" onClick={()=>exportICS(m,ch?'challenge':'team')}><CalendarPlus size={15}/> Add to calendar</button><button className="secondary-btn" onClick={()=>sharePreview({...m,_type:ch?'challenge':'team'})}><Share2 size={15}/> Share preview</button>{status==='Upcoming'&&canManageFixtures(currentRole)&&!hasOpenResult(m,ch?'challenge':'team')&&<button className="primary-btn" onClick={()=>startMatch(m,ch?'challenge':'team')}><Play size={15}/> Start match</button>}</div></div>{renderResultPanel(m,ch)}{ch?<div className="panel"><SectionTitle eyebrow="CHALLENGE FORMAT" title={m.raceTo?`Race to ${m.raceTo}`:'Race to not set'}/><p className="muted-copy">Head-to-head match. Record the frame score as play progresses.</p></div>:<div className="panel"><SectionTitle eyebrow="MATCH DETAILS" title="Team scorecard"/><p className="muted-copy">{m.note||'League fixture'} · {m.raceTo?`Race to ${m.raceTo} per game`:'Race to not set'} · {m.gamesCount?`${m.gamesCount} games`:'Games count not set'} · Detailed player frame scoring and the BSA 3-player scorecard can be recorded from the scorecard module in a production backend.</p></div>}</div>};
@@ -1294,7 +1314,30 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
 {adminTab==='Settings'&&<div className="panel settings-panel"><div className="settings-line"><div><strong>Match reminders</strong><p>Reminder timing preference for players.</p></div><select className="select" defaultValue="60"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option><option value="120">2 hours</option></select></div><div className="settings-line"><div><strong>In-app notifications</strong><p>Queue and match-start banners.</p></div><span className="pill green-pill">Enabled in prototype</span></div><div className="settings-line"><div><strong>Email delivery</strong><p>Requires a backend email provider and scheduled server job.</p></div><span className="pill warning-pill">Not connected</span></div><div className="settings-line"><div><strong>Google Calendar sync</strong><p>Individual player account connection was not authorised.</p></div><span className="pill">Not connected</span></div><div className="settings-line"><div><strong>Data storage</strong><p>Prototype currently saves to this browser's local storage.</p></div><span className="pill warning-pill">Local only</span></div></div>}</div>};
   function AdminMatches({items,type}){const ch=type==='challenge';return <div className="panel"><div className="admin-head"><div><h3>{ch?'1v1 fixtures':'Team fixtures'}</h3><p>Scores, status, venue, table and queue order.</p></div><button className="primary-btn" onClick={()=>setModal({kind:ch?'challenge':'match'})}><Plus size={15}/> Add fixture</button></div><div className="admin-list">{items.sort((a,b)=>new Date(a.date)-new Date(b.date)).map(m=><div className="admin-row" key={m.id}><div className={cx('admin-status-icon',m.status==='In Progress'?'live-bg':m.status==='Finished'?'done-bg':'upcoming-bg')}>{ch?<Swords size={16}/>:<CalendarDays size={16}/>}</div><div className="admin-row-main"><strong>{ch?`${playerBy(m.playerAId)?.name||'Player'} vs ${playerBy(m.playerBId)?.name||'Player'}`:`${teamBy(m.homeId)?.name||'Team'} vs ${teamBy(m.awayId)?.name||'Team'}`}</strong><small>{fmtFull(m.date)} · {venueBy(m.venueId)?.name||'Venue'} · Table {m.table} · Queue #{m.queue||'—'}</small><small>{m.status}{m.status==='Finished'?` · ${ch?m.scoreA+'–'+m.scoreB:m.homeScore+'–'+m.awayScore}`:''}</small></div><button className="icon-btn" title="Edit" onClick={()=>setModal({kind:'edit-'+(ch?'challenge':'match'),item:m})}><Pencil size={15}/></button><button className="icon-btn danger-icon" title="Delete" onClick={()=>remove(ch?'challenges':'matches',m.id)}><Trash2 size={15}/></button></div>)}</div></div>}
 
-  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(kind==='submit-result'){
+  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(['confirm-result','dispute-result'].includes(kind)){
+  // Confirm / dispute through respond_to_match_result (src/resultResponses.js).
+  // The database decides who may respond; on success the results panel and its
+  // details refresh quietly.
+  if(respondingRef.current)return;
+  const verb=kind==='confirm-result'?'confirm':'dispute';
+  if(kind==='dispute-result'){const err=disputeReasonError(v.reason);if(err){setToast('Could not dispute result: '+err);return;}}
+  const leagueId=activeLeague;
+  const leagueRequest=leagueRequestRef.current;
+  respondingRef.current=true;
+  setResponding(true);
+  try{
+    const r=await respondToMatchResult(supabase,{submissionId:item.id,response:kind==='confirm-result'?'confirmed':'disputed',reason:v.reason});
+    if(r.status!=='ok'){setToast(`Could not ${verb} result: ${r.message}`);return;}
+    setModal(null);
+    setToast(kind==='confirm-result'?'Result confirmed. An organiser will now review it.':'Result disputed. An organiser will review it.');
+    if(leagueRequestRef.current===leagueRequest)await resultsLoader.loadLeague(leagueId,{quiet:true});
+  }finally{
+    respondingRef.current=false;
+    setResponding(false);
+  }
+  return;
+}
+if(kind==='submit-result'){
   // Submits a player result through submit_match_result (src/resultSubmission.js).
   // The database checks eligibility and validity; on success the results panel
   // is refreshed quietly. Stats are not submitted in this step.
@@ -1547,6 +1590,11 @@ if(['match','challenge'].includes(baseKind)){
     const field=(label,name,def='',type='text',opts=null,required=false)=><label className="form-field"><span>{label}</span>{opts?<select name={name} defaultValue={def} required={required}>{opts.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input name={name} type={type} defaultValue={def} required={required}/>}</label>;
     let title='';let fields=[];
     if(baseKind==='match'||baseKind==='challenge'){const ch=baseKind==='challenge';title=(isEdit?'Edit ':'New ')+(ch?'1v1 fixture':'team fixture');const playerOpts=players.map(p=>({value:p.id,label:p.name})),teamOpts=teams.map(t=>({value:t.id,label:t.name})),venueOpts=fixtureVenueOptions(data.venues);const pick=(cur,fallback)=>isEdit?(cur||''):(cur||fallback);const opts=(list,cur)=>fixtureSelectOptions(list,cur,{isEdit});fields=[field('Date & time','date',isEdit?toDateTimeLocal(item.date):'2026-10-24T18:00','datetime-local',null,true),...(ch?[field('Player A','playerAId',pick(item.playerAId,players[0]?.id),'text',opts(playerOpts,item.playerAId),!isEdit),field('Player B','playerBId',pick(item.playerBId,players[1]?.id),'text',opts(playerOpts,item.playerBId),!isEdit),field('Race to (blank = not set)','raceTo',item.raceTo??'','number')]:[field('Home team','homeId',pick(item.homeId,teams[0]?.id),'text',opts(teamOpts,item.homeId),!isEdit),field('Away team','awayId',pick(item.awayId,teams[1]?.id),'text',opts(teamOpts,item.awayId),!isEdit),field('Race to per game (blank = not set)','raceTo',item.raceTo??'','number'),field('Games count (blank = not set)','gamesCount',item.gamesCount??'','number')]),field('Venue','venueId',pick(item.venueId,venueOpts[0]?.value),'text',opts(venueOpts,item.venueId),!isEdit),field('Table number','table',isEdit?(item.table||''):1,'number'),field('Queue position','queue',isEdit?(item.queue||''):1,'number'),field('Status','status',item.status||'Upcoming','text',(item.status==='Finished'?['Finished']:FIXTURE_STATUSES).map(s=>({value:s,label:s}))),...(ch?[field('Player A score','scoreA',item.scoreA||0,'number'),field('Player B score','scoreB',item.scoreB||0,'number')]:[field('Home score','homeScore',item.homeScore||0,'number'),field('Away score','awayScore',item.awayScore||0,'number')])];}
+    else if(['confirm-result','dispute-result'].includes(kind)){const ch=modal.type==='challenge';const fx=modal.fixture||{};
+      const home=ch?playerBy(fx.playerAId)?.name||'Player A':teamBy(fx.homeId)?.name||'Home',away=ch?playerBy(fx.playerBId)?.name||'Player B':teamBy(fx.awayId)?.name||'Away';
+      const summary=<p className="form-hint" key="summary"><strong>{home} {item.homeScore??0} – {item.awayScore??0} {away}</strong> · {item.statusLabel}</p>;
+      if(kind==='confirm-result'){title='Confirm result';fields=[summary,<p className="form-hint" key="sure">Are you sure this result is correct? Your confirmation cannot be undone. An organiser then reviews and approves it.</p>,<p className="form-hint" key="note">{OPPOSING_SIDE_NOTE}</p>];}
+      else{title='Dispute result';fields=[summary,field('Reason for the dispute (at least 3 characters)','reason','','text',null,true),<p className="form-hint" key="sure">A dispute cannot be undone. An organiser reviews disputed results.</p>,<p className="form-hint" key="note">{OPPOSING_SIDE_NOTE}</p>];}}
     else if(kind==='submit-result'){const ch=modal.type==='challenge';const fx=item;title='Submit result';
       if(ch){fields=[field(`${playerBy(fx.playerAId)?.name||'Player A'} frames`,'scoreA','','number',null,true),field(`${playerBy(fx.playerBId)?.name||'Player B'} frames`,'scoreB','','number',null,true)];}
       else{const rows=resultRows(fx);const pick=list=>[{value:'',label:'— Choose player —'},...list.map(p=>({value:p.id,label:p.name}))];const homeOpts=pick(teamRoster(players,fx.homeId)),awayOpts=pick(teamRoster(players,fx.awayId));const homeName=teamBy(fx.homeId)?.name||'Home',awayName=teamBy(fx.awayId)?.name||'Away';
@@ -1561,7 +1609,9 @@ if(['match','challenge'].includes(baseKind)){
     else if(baseKind==='league'||baseKind==='edit-league'){title=isEdit?'Edit league':'Add league';fields=[field('League name','name',item.name||'','text',null,true),field('Season','season',item.season||'2026 Season')];}
     else if(baseKind==='venue'||baseKind==='edit-venue'){title=isEdit?'Edit venue':'Add venue';fields=[field('Venue name','name',item.name||'','text',null,true),field('Location','location',item.location||''),field('Number of tables','tables',item.tables||4,'number')];}
     const onFormChange=kind==='submit-result'&&modal.type!=='challenge'?e=>{const v=Object.fromEntries(new FormData(e.currentTarget).entries());setResultPreview(teamScore(readResultGames(v,resultRows(item))))}:undefined;
-    return <Modal title={title} onClose={()=>setModal(null)} wide={kind==='edit-player'||kind==='submit-result'}><form className="form-grid" onSubmit={submit} onChange={onFormChange}>{fields}{kind==='edit-player'&&<p className="form-hint">Frame difference and win percentage are calculated automatically from these values.</p>}{kind==='edit-league'&&<p className="form-hint">League edits are temporarily saved on this device only and will be lost on refresh.</p>}{(baseKind==='match'||baseKind==='challenge')&&<p className="form-hint">A fixture is marked Finished when an organiser approves its result. Results can only be submitted once race to is set.</p>}<div className="modal-actions"><button type="button" className="secondary-btn" onClick={()=>setModal(null)}>Cancel</button>{kind==='submit-result'?<button type="submit" className="primary-btn" disabled={submittingResult}><Check size={15}/> {submittingResult?'Submitting…':'Submit result'}</button>:<button type="submit" className="primary-btn"><Check size={15}/> Save changes</button>}</div></form></Modal>;
+    return <Modal title={title} onClose={()=>setModal(null)} wide={kind==='edit-player'||kind==='submit-result'}><form className="form-grid" onSubmit={submit} onChange={onFormChange}>{fields}{kind==='edit-player'&&<p className="form-hint">Frame difference and win percentage are calculated automatically from these values.</p>}{kind==='edit-league'&&<p className="form-hint">League edits are temporarily saved on this device only and will be lost on refresh.</p>}{(baseKind==='match'||baseKind==='challenge')&&<p className="form-hint">A fixture is marked Finished when an organiser approves its result. Results can only be submitted once race to is set.</p>}<div className="modal-actions"><button type="button" className="secondary-btn" onClick={()=>setModal(null)}>Cancel</button>{kind==='submit-result'?<button type="submit" className="primary-btn" disabled={submittingResult}><Check size={15}/> {submittingResult?'Submitting…':'Submit result'}</button>
+      :['confirm-result','dispute-result'].includes(kind)?<button type="submit" className="primary-btn" disabled={responding}><Check size={15}/> {responding?'Saving…':kind==='confirm-result'?'Yes, confirm result':'Submit dispute'}</button>
+      :<button type="submit" className="primary-btn"><Check size={15}/> Save changes</button>}</div></form></Modal>;
   };
 
   return <div className="app-shell"><aside className={cx('sidebar',mobileMenu&&'sidebar-open')}><div className="brand"><div className="brand-icon"><div className="brand-eight">8</div></div><div><strong>RACK<span>STATS</span></strong><small>POOL, TRACKED.</small></div><button className="mobile-close icon-btn" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div><div className="league-select-wrap"><span className="nav-caption">ACTIVE LEAGUE</span><div className="league-select"><span className="league-icon"><Trophy size={15}/></span><select value={activeLeague} onChange={e=>setLeague(e.target.value)}>{data.leagues.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><ChevronDown size={14}/></div><button className="secondary-btn" style={{width:'100%',marginTop:8}} onClick={()=>{setLeagueSetupMode('join');setPage('league-setup')}}>+ Join another league</button></div><div className="nav-caption nav-heading">MENU</div><nav className="side-nav">{NAV.filter(n => n.id !== 'admin' || currentRole === 'owner' || currentRole === 'organiser').map(n=><button key={n.id} className={cx('nav-item',page===n.id||(page==='player'&&n.id==='players')||(page==='match-detail'&&n.id==='matches')?'active':'')} onClick={()=>{setPage(n.id);setMobileMenu(false)}}><n.icon size={18}/><span>{n.label}</span>{n.id==='night'&&<span className="nav-live"/>}</button>)}</nav><div className="sidebar-bottom"><div className="season-card"><div className="season-icon"><Award size={17}/></div><div><strong>{league?.season||'2026 Season'}</strong><small>Season in progress</small></div><span className="green-indicator"/></div><button className="user-mini" onClick={()=>setPage('profile')}><div className="admin-avatar">RS</div><div><strong>League Admin</strong><small>Administrator</small></div><Settings size={15}/></button></div></aside>

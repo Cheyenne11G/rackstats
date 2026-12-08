@@ -187,6 +187,13 @@ export function groupResultVersions(versions) {
 export const emptyFixtureResults = (type, fixtureId) => ({ key: fixtureResultKey(type, fixtureId),
   fixtureType: type === 'challenge' ? 'challenge' : 'match', fixtureId, history: [], open: null, approved: null, supersededBy: {} });
 
+// Key for one fixture's result details. It changes whenever a version is
+// added or a version's status or update time changes (a response or a
+// withdrawal keeps the version id), so Match details reloads its details.
+export const resultDetailKey = (type, fixtureId, versions) => (versions && versions.length
+  ? `${fixtureResultKey(type, fixtureId)}|${versions.map(v => `${v.id}:${v.status}:${v.updatedAt || ''}`).join(',')}`
+  : '');
+
 export const fixtureResults = (groups, type, fixtureId) =>
   groups?.[fixtureResultKey(type, fixtureId)] || emptyFixtureResults(type, fixtureId);
 
