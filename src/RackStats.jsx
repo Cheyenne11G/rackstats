@@ -13,6 +13,7 @@ import { FIXTURE_STATUSES, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildF
 import { createResultsLoader, fixtureResults, resultDetailKey, IDLE_RESULTS, IDLE_RESULT_DETAIL } from './results.js';
 import { respondToMatchResult, canRespondTo, waitingSides, disputeReasonError, OPPOSING_SIDE_NOTE } from './resultResponses.js';
 import { buildResultSubmission, submitMatchResult, submissionAvailability, teamRoster, teamScore } from './resultSubmission.js';
+import { approveResult, overrideApproveResult, rejectResult, reviewActions, reviewReasonError, REVIEW_PARTICIPANT_NOTE } from './resultReview.js';
 
 const initial = {
   league: "Leonardo's Guest House League",
@@ -330,6 +331,10 @@ const [signupCode,setSignupCode] = useState('');
   // reading private account ids, and it must only be shown to the submitter.
   const respondingRef = useRef(false);
   const [responding,setResponding] = useState(false);
+  // Organiser review (src/resultReview.js). Owners and organisers only; the
+  // database refuses participants (D5) and a correction's author (D11).
+  const reviewingRef = useRef(false);
+  const [reviewing,setReviewing] = useState(false);
   useEffect(()=>{if(user?.id&&activeLeague)writeStoredLeague(user.id,activeLeague)},[user?.id,activeLeague]);
   useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),2600);return()=>clearTimeout(t)}},[toast]);
  useEffect(() => {
@@ -511,6 +516,29 @@ const reloadLeague = async leagueId => {
     return false;
   } finally {
     if (requestId === leagueRequestRef.current) setLeagueLoading(false);
+  }
+};
+
+// Reloads the league's players, teams, venues and fixtures in place (no reset,
+// no loading state), e.g. after an approval finished a fixture and recalculated
+// player totals. Applied only if the same league request is still current; the
+// open Match details copy is refreshed too. Resolves to true on success; on
+// failure the existing data is kept.
+const refreshLeagueQuietly = async (leagueId, leagueRequest) => {
+  try {
+    const fresh = await loadLeagueData(leagueId);
+    if (leagueRequestRef.current !== leagueRequest) return false;
+    setData(d => ({ ...d, ...fresh }));
+    setSelectedMatch(s => {
+      if (!s) return s;
+      const list = s._type === 'challenge' || s.playerAId ? fresh.challenges : fresh.matches;
+      const next = list.find(x => x.id === s.id);
+      return next ? { ...next, _type: s._type } : s;
+    });
+    return true;
+  } catch (err) {
+    console.error('Quiet league refresh failed:', err);
+    return false;
   }
 };
 
@@ -922,17 +950,27 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
         {d.responses.map(r=><small key={r.id}>{sideName(r.side)}{!ch&&r.respondedPlayerId?` (${name(r.respondedPlayerId)})`:''} {r.response==='disputed'?'disputed':'confirmed'}{r.reason?`: ${r.reason}`:''}</small>)}
         {canRespondTo(v)&&(()=>{const waiting=waitingSides(v,d.responses);return waiting.length?<small>Waiting for {waiting.map(sideName).join(' and ')} to confirm or dispute.</small>:null})()}</>;
     };
-    // Confirm / Dispute on the open version while it is pending only.
+    // On the open version only: Confirm / Dispute while it is pending, and the
+    // organiser review actions for owners and organisers (src/resultReview.js).
     const actions=v=>{
-      if(v!==fr.open||!canRespondTo(v))return null;
+      if(v!==fr.open)return null;
+      const respond=canRespondTo(v);
+      const review=reviewActions(v,{canReview:canManageFixtures(currentRole)});
+      if(!respond&&!review.length)return null;
       const open=k=>setModal({kind:k,item:v,fixture:live,type});
-      return <><div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:8}}>
-        {canRespondTo(v)&&<button className="primary-btn" disabled={responding} onClick={()=>open('confirm-result')}><Check size={14}/> Confirm result</button>}
-        {canRespondTo(v)&&<button className="secondary-btn" disabled={responding} onClick={()=>open('dispute-result')}><Flag size={14}/> Dispute</button>}
+      return <>{respond&&<><div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:8}}>
+        <button className="primary-btn" disabled={responding} onClick={()=>open('confirm-result')}><Check size={14}/> Confirm result</button>
+        <button className="secondary-btn" disabled={responding} onClick={()=>open('dispute-result')}><Flag size={14}/> Dispute</button>
       </div>
-      <small>{OPPOSING_SIDE_NOTE}</small></>;
+      <small>{OPPOSING_SIDE_NOTE}</small></>}
+      {review.length>0&&<><div style={{display:'flex',gap:8,flexWrap:'wrap',marginTop:8}}>
+        {review.includes('approve')&&<button className="primary-btn" disabled={reviewing} onClick={()=>open('approve-result')}><Check size={14}/> Approve result</button>}
+        {review.includes('override')&&<button className="secondary-btn" disabled={reviewing} onClick={()=>open('override-result')}><Check size={14}/> Approve with override</button>}
+        {review.includes('reject')&&<button className="secondary-btn" disabled={reviewing} onClick={()=>open('reject-result')}><X size={14}/> Reject result</button>}
+      </div>
+      <small>{REVIEW_PARTICIPANT_NOTE}</small></>}</>;
     };
-    const row=v=><div className="admin-row" key={v.id}><div className="admin-row-main"><strong>{v.statusLabel}{v.isCorrection?' · organiser correction':''}</strong><small>{v.createdAt?`Recorded ${fmtFull(v.createdAt)}`:''}{v.reviewedAt?` · reviewed ${fmtFull(v.reviewedAt)}`:''}</small>{v.status==='rejected'&&v.reviewReason&&<small>Reason: {v.reviewReason}</small>}{v.status==='reversed'&&v.reversalReason&&<small>Reversal reason: {v.reversalReason}</small>}{extra(v)}{actions(v)}</div><div className="history-score">{v.homeScore??0}<span>–</span>{v.awayScore??0}</div></div>;
+    const row=v=><div className="admin-row" key={v.id}><div className="admin-row-main"><strong>{v.statusLabel}{v.isCorrection?' · organiser correction':''}</strong><small>{v.createdAt?`Recorded ${fmtFull(v.createdAt)}`:''}{v.reviewedAt?` · reviewed ${fmtFull(v.reviewedAt)}`:''}</small>{v.status==='rejected'&&v.reviewReason&&<small>Reason: {v.reviewReason}</small>}{v.overrideReason&&<small>Approved by override: {v.overrideReason}</small>}{v.status==='reversed'&&v.reversalReason&&<small>Reversal reason: {v.reversalReason}</small>}{extra(v)}{actions(v)}</div><div className="history-score">{v.homeScore??0}<span>–</span>{v.awayScore??0}</div></div>;
     return <div className="panel">{head}{current.length?<div className="admin-list">{current.map(row)}</div>:<p className="muted-copy">There is no current result. Earlier versions may have been rejected, withdrawn or reversed.</p>}{earlier.length>0&&<><p className="muted-copy">Earlier versions</p><div className="admin-list">{earlier.map(row)}</div></>}</div>;
   };
   const renderDetail=()=>{const m=selectedMatch;if(!m)return <Empty icon={CalendarDays} title="No match selected" text="Choose a match to see details."/>;const ch=m._type==='challenge'||!!m.playerAId;const a=ch?playerBy(m.playerAId):teamBy(m.homeId),b=ch?playerBy(m.playerBId):teamBy(m.awayId);const sa=ch?m.scoreA:m.homeScore,sb=ch?m.scoreB:m.awayScore;const status=m.status;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('matches')}><ChevronLeft size={16}/> Back to matches</button><div className="detail-hero"><div className="detail-meta"><span className={cx('status-pill',status==='In Progress'?'live-pill':status==='Finished'?'finished-pill':'upcoming-pill')}>{status}</span><span>{ch?'1V1 CHALLENGE':'TEAM FIXTURE'}</span><span>·</span><span>{fmtFull(m.date)}</span></div><div className="detail-teams"><div><div className="detail-mark">{ch?<PlayerAvatar p={a}/>:a?.name?.slice(0,2).toUpperCase()}</div><h2>{a?.name||'TBC'}</h2><small>{ch?'Challenger':'Home side'}</small></div><div className="detail-score">{status==='Upcoming'?<span>VS</span>:<><b>{sa??0}</b><i>:</i><b>{sb??0}</b></>}</div><div><div className="detail-mark">{ch?<PlayerAvatar p={b}/>:b?.name?.slice(0,2).toUpperCase()}</div><h2>{b?.name||'TBC'}</h2><small>{ch?'Opponent':'Away side'}</small></div></div><div className="detail-location"><span><MapPin size={15}/>{venueBy(m.venueId)?.name||'Venue TBC'}</span><span><Table2 size={15}/>Table {m.table||'—'}</span><span><Clock3 size={15}/>{fmtTime(m.date)}</span></div><div className="detail-actions"><button className="secondary-btn" onClick={()=>exportICS(m,ch?'challenge':'team')}><CalendarPlus size={15}/> Add to calendar</button><button className="secondary-btn" onClick={()=>sharePreview({...m,_type:ch?'challenge':'team'})}><Share2 size={15}/> Share preview</button>{status==='Upcoming'&&canManageFixtures(currentRole)&&!hasOpenResult(m,ch?'challenge':'team')&&<button className="primary-btn" onClick={()=>startMatch(m,ch?'challenge':'team')}><Play size={15}/> Start match</button>}</div></div>{renderResultPanel(m,ch)}{ch?<div className="panel"><SectionTitle eyebrow="CHALLENGE FORMAT" title={m.raceTo?`Race to ${m.raceTo}`:'Race to not set'}/><p className="muted-copy">Head-to-head match. Record the frame score as play progresses.</p></div>:<div className="panel"><SectionTitle eyebrow="MATCH DETAILS" title="Team scorecard"/><p className="muted-copy">{m.note||'League fixture'} · {m.raceTo?`Race to ${m.raceTo} per game`:'Race to not set'} · {m.gamesCount?`${m.gamesCount} games`:'Games count not set'} · Detailed player frame scoring and the BSA 3-player scorecard can be recorded from the scorecard module in a production backend.</p></div>}</div>};
@@ -1314,7 +1352,36 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
 {adminTab==='Settings'&&<div className="panel settings-panel"><div className="settings-line"><div><strong>Match reminders</strong><p>Reminder timing preference for players.</p></div><select className="select" defaultValue="60"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option><option value="120">2 hours</option></select></div><div className="settings-line"><div><strong>In-app notifications</strong><p>Queue and match-start banners.</p></div><span className="pill green-pill">Enabled in prototype</span></div><div className="settings-line"><div><strong>Email delivery</strong><p>Requires a backend email provider and scheduled server job.</p></div><span className="pill warning-pill">Not connected</span></div><div className="settings-line"><div><strong>Google Calendar sync</strong><p>Individual player account connection was not authorised.</p></div><span className="pill">Not connected</span></div><div className="settings-line"><div><strong>Data storage</strong><p>Prototype currently saves to this browser's local storage.</p></div><span className="pill warning-pill">Local only</span></div></div>}</div>};
   function AdminMatches({items,type}){const ch=type==='challenge';return <div className="panel"><div className="admin-head"><div><h3>{ch?'1v1 fixtures':'Team fixtures'}</h3><p>Scores, status, venue, table and queue order.</p></div><button className="primary-btn" onClick={()=>setModal({kind:ch?'challenge':'match'})}><Plus size={15}/> Add fixture</button></div><div className="admin-list">{items.sort((a,b)=>new Date(a.date)-new Date(b.date)).map(m=><div className="admin-row" key={m.id}><div className={cx('admin-status-icon',m.status==='In Progress'?'live-bg':m.status==='Finished'?'done-bg':'upcoming-bg')}>{ch?<Swords size={16}/>:<CalendarDays size={16}/>}</div><div className="admin-row-main"><strong>{ch?`${playerBy(m.playerAId)?.name||'Player'} vs ${playerBy(m.playerBId)?.name||'Player'}`:`${teamBy(m.homeId)?.name||'Team'} vs ${teamBy(m.awayId)?.name||'Team'}`}</strong><small>{fmtFull(m.date)} · {venueBy(m.venueId)?.name||'Venue'} · Table {m.table} · Queue #{m.queue||'—'}</small><small>{m.status}{m.status==='Finished'?` · ${ch?m.scoreA+'–'+m.scoreB:m.homeScore+'–'+m.awayScore}`:''}</small></div><button className="icon-btn" title="Edit" onClick={()=>setModal({kind:'edit-'+(ch?'challenge':'match'),item:m})}><Pencil size={15}/></button><button className="icon-btn danger-icon" title="Delete" onClick={()=>remove(ch?'challenges':'matches',m.id)}><Trash2 size={15}/></button></div>)}</div></div>}
 
-  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(['confirm-result','dispute-result'].includes(kind)){
+  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(['approve-result','override-result','reject-result'].includes(kind)){
+  // Organiser review through organiser_review_match_result (src/resultReview.js).
+  // The database decides who may review. After an approval the fixture is
+  // Finished and player totals are recalculated on the server, so results and
+  // league data refresh quietly; a rejection refreshes results only.
+  if(reviewingRef.current)return;
+  const rejecting=kind==='reject-result';
+  const verb=rejecting?'reject':'approve';
+  if(kind!=='approve-result'){const err=reviewReasonError(v.reason,rejecting?'A rejection':'An override');if(err){setToast(`Could not ${verb} result: ${err}`);return;}}
+  const leagueId=activeLeague;
+  const leagueRequest=leagueRequestRef.current;
+  reviewingRef.current=true;
+  setReviewing(true);
+  try{
+    const r=kind==='approve-result'?await approveResult(supabase,{submissionId:item.id})
+      :kind==='override-result'?await overrideApproveResult(supabase,{submissionId:item.id,reason:v.reason})
+      :await rejectResult(supabase,{submissionId:item.id,reason:v.reason});
+    if(r.status!=='ok'){setToast(`Could not ${verb} result: ${r.message}`);return;}
+    setModal(null);
+    setToast(rejecting?'Result rejected. A new result can now be submitted.':'Result approved. The fixture is now Finished.');
+    if(leagueRequestRef.current!==leagueRequest)return;
+    const [,refreshed]=await Promise.all([resultsLoader.loadLeague(leagueId,{quiet:true}),rejecting?true:refreshLeagueQuietly(leagueId,leagueRequest)]);
+    if(!refreshed&&leagueRequestRef.current===leagueRequest)setToast('Result saved, but the page could not refresh. Reload to see the latest totals.');
+  }finally{
+    reviewingRef.current=false;
+    setReviewing(false);
+  }
+  return;
+}
+if(['confirm-result','dispute-result'].includes(kind)){
   // Confirm / dispute through respond_to_match_result (src/resultResponses.js).
   // The database decides who may respond; on success the results panel and its
   // details refresh quietly.
@@ -1329,7 +1396,7 @@ const renderAdmin=()=>{const tabs=['Matches','1v1 fixtures','Teams','Players','L
     const r=await respondToMatchResult(supabase,{submissionId:item.id,response:kind==='confirm-result'?'confirmed':'disputed',reason:v.reason});
     if(r.status!=='ok'){setToast(`Could not ${verb} result: ${r.message}`);return;}
     setModal(null);
-    setToast(kind==='confirm-result'?'Result confirmed. An organiser will now review it.':'Result disputed. An organiser will review it.');
+    setToast(kind==='confirm-result'?'Your confirmation has been recorded.':'Result disputed. An organiser will review it.');
     if(leagueRequestRef.current===leagueRequest)await resultsLoader.loadLeague(leagueId,{quiet:true});
   }finally{
     respondingRef.current=false;
@@ -1590,6 +1657,14 @@ if(['match','challenge'].includes(baseKind)){
     const field=(label,name,def='',type='text',opts=null,required=false)=><label className="form-field"><span>{label}</span>{opts?<select name={name} defaultValue={def} required={required}>{opts.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input name={name} type={type} defaultValue={def} required={required}/>}</label>;
     let title='';let fields=[];
     if(baseKind==='match'||baseKind==='challenge'){const ch=baseKind==='challenge';title=(isEdit?'Edit ':'New ')+(ch?'1v1 fixture':'team fixture');const playerOpts=players.map(p=>({value:p.id,label:p.name})),teamOpts=teams.map(t=>({value:t.id,label:t.name})),venueOpts=fixtureVenueOptions(data.venues);const pick=(cur,fallback)=>isEdit?(cur||''):(cur||fallback);const opts=(list,cur)=>fixtureSelectOptions(list,cur,{isEdit});fields=[field('Date & time','date',isEdit?toDateTimeLocal(item.date):'2026-10-24T18:00','datetime-local',null,true),...(ch?[field('Player A','playerAId',pick(item.playerAId,players[0]?.id),'text',opts(playerOpts,item.playerAId),!isEdit),field('Player B','playerBId',pick(item.playerBId,players[1]?.id),'text',opts(playerOpts,item.playerBId),!isEdit),field('Race to (blank = not set)','raceTo',item.raceTo??'','number')]:[field('Home team','homeId',pick(item.homeId,teams[0]?.id),'text',opts(teamOpts,item.homeId),!isEdit),field('Away team','awayId',pick(item.awayId,teams[1]?.id),'text',opts(teamOpts,item.awayId),!isEdit),field('Race to per game (blank = not set)','raceTo',item.raceTo??'','number'),field('Games count (blank = not set)','gamesCount',item.gamesCount??'','number')]),field('Venue','venueId',pick(item.venueId,venueOpts[0]?.value),'text',opts(venueOpts,item.venueId),!isEdit),field('Table number','table',isEdit?(item.table||''):1,'number'),field('Queue position','queue',isEdit?(item.queue||''):1,'number'),field('Status','status',item.status||'Upcoming','text',(item.status==='Finished'?['Finished']:FIXTURE_STATUSES).map(s=>({value:s,label:s}))),...(ch?[field('Player A score','scoreA',item.scoreA||0,'number'),field('Player B score','scoreB',item.scoreB||0,'number')]:[field('Home score','homeScore',item.homeScore||0,'number'),field('Away score','awayScore',item.awayScore||0,'number')])];}
+    else if(['approve-result','override-result','reject-result'].includes(kind)){const ch=modal.type==='challenge';const fx=modal.fixture||{};
+      const home=ch?playerBy(fx.playerAId)?.name||'Player A':teamBy(fx.homeId)?.name||'Home',away=ch?playerBy(fx.playerBId)?.name||'Player B':teamBy(fx.awayId)?.name||'Away';
+      const summary=<p className="form-hint" key="summary"><strong>{home} {item.homeScore??0} – {item.awayScore??0} {away}</strong> · {item.statusLabel}</p>;
+      const effects=<p className="form-hint" key="effects">The fixture will be marked Finished with this score and player totals will be updated. An approved result cannot simply be undone; it can only be changed later by an organiser correction or reversal.</p>;
+      const note=<p className="form-hint" key="note">{REVIEW_PARTICIPANT_NOTE}</p>;
+      if(kind==='approve-result'){title='Approve result';fields=[summary,<p className="form-hint" key="sure">Approve this result? Both sides have confirmed it.</p>,effects,note];}
+      else if(kind==='override-result'){title='Approve with override';fields=[summary,<p className="form-hint" key="warn"><strong>Warning: {item.status==='disputed'?'this result is disputed.':'this result has not been confirmed by both sides.'} Approving it now bypasses the normal confirmation process.</strong></p>,effects,field('Reason for the override (at least 10 characters)','reason','','text',null,true),note];}
+      else{title='Reject result';fields=[summary,<p className="form-hint" key="sure">Reject this result? The fixture stays open and a new result can be submitted.</p>,field('Reason for rejecting (at least 10 characters)','reason','','text',null,true),note];}}
     else if(['confirm-result','dispute-result'].includes(kind)){const ch=modal.type==='challenge';const fx=modal.fixture||{};
       const home=ch?playerBy(fx.playerAId)?.name||'Player A':teamBy(fx.homeId)?.name||'Home',away=ch?playerBy(fx.playerBId)?.name||'Player B':teamBy(fx.awayId)?.name||'Away';
       const summary=<p className="form-hint" key="summary"><strong>{home} {item.homeScore??0} – {item.awayScore??0} {away}</strong> · {item.statusLabel}</p>;
@@ -1610,6 +1685,7 @@ if(['match','challenge'].includes(baseKind)){
     else if(baseKind==='venue'||baseKind==='edit-venue'){title=isEdit?'Edit venue':'Add venue';fields=[field('Venue name','name',item.name||'','text',null,true),field('Location','location',item.location||''),field('Number of tables','tables',item.tables||4,'number')];}
     const onFormChange=kind==='submit-result'&&modal.type!=='challenge'?e=>{const v=Object.fromEntries(new FormData(e.currentTarget).entries());setResultPreview(teamScore(readResultGames(v,resultRows(item))))}:undefined;
     return <Modal title={title} onClose={()=>setModal(null)} wide={kind==='edit-player'||kind==='submit-result'}><form className="form-grid" onSubmit={submit} onChange={onFormChange}>{fields}{kind==='edit-player'&&<p className="form-hint">Frame difference and win percentage are calculated automatically from these values.</p>}{kind==='edit-league'&&<p className="form-hint">League edits are temporarily saved on this device only and will be lost on refresh.</p>}{(baseKind==='match'||baseKind==='challenge')&&<p className="form-hint">A fixture is marked Finished when an organiser approves its result. Results can only be submitted once race to is set.</p>}<div className="modal-actions"><button type="button" className="secondary-btn" onClick={()=>setModal(null)}>Cancel</button>{kind==='submit-result'?<button type="submit" className="primary-btn" disabled={submittingResult}><Check size={15}/> {submittingResult?'Submitting…':'Submit result'}</button>
+      :['approve-result','override-result','reject-result'].includes(kind)?<button type="submit" className="primary-btn" disabled={reviewing}><Check size={15}/> {reviewing?'Saving…':kind==='approve-result'?'Yes, approve result':kind==='override-result'?'Approve with override':'Reject result'}</button>
       :['confirm-result','dispute-result'].includes(kind)?<button type="submit" className="primary-btn" disabled={responding}><Check size={15}/> {responding?'Saving…':kind==='confirm-result'?'Yes, confirm result':'Submit dispute'}</button>
       :<button type="submit" className="primary-btn"><Check size={15}/> Save changes</button>}</div></form></Modal>;
   };

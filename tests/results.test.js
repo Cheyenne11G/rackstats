@@ -23,18 +23,21 @@ const versionRow = (n, over = {}) => ({
   id: V(n), league_id: L, match_id: null, challenge_id: C1, status: 'approved', home_score: 5, away_score: 3,
   created_via: 'player', supersedes_id: null, required_sides: ['away'], submitted_by_player_id: P1,
   created_at: `2026-12-0${n}T10:00:00Z`, updated_at: null, organiser_reviewed_at: null,
-  review_reason: null, reversed_at: null, reversal_reason: null, ...over
+  review_reason: null, override_reason: null, reversed_at: null, reversal_reason: null, ...over
 });
 
 describe('queries: tables, explicit columns, filters and ordering', () => {
   test('no column list is "*", none reads players or account ids', () => {
     const forbidden = ['*', 'user_id', 'email', 'archived_at', 'archived_by', 'archive_reason', 'participant_user_ids',
-      'submitted_by_user_id', 'responded_by_user_id', 'entered_by_user_id', 'player_statistics'];
+      'submitted_by_user_id', 'responded_by_user_id', 'entered_by_user_id', 'player_statistics',
+      'organiser_reviewed_by', 'reversed_by'];
     for (const cols of [VERSION_COLUMNS, GAME_COLUMNS, STATS_COLUMNS, RESPONSE_COLUMNS, LINE_COLUMNS]) {
       const list = cols.split(',');
       for (const bad of forbidden) assert.ok(!list.includes(bad), `${bad} in ${cols}`);
       assert.ok(list.every(c => /^[a-z_]+$/.test(c)), cols);
     }
+    // The override reason is a reason, not an account id: it is read.
+    assert.ok(VERSION_COLUMNS.split(',').includes('override_reason'));
   });
 
   test('fetchLeagueResultVersions: one league-scoped query, oldest first', async () => {
@@ -110,11 +113,13 @@ describe('statuses, mapping and grouping', () => {
     const v = mapResultVersion(versionRow(1, { status: 'reversed', reversed_at: '2026-12-03T00:00:00Z', reversal_reason: 'Wrong fixture' }));
     assert.deepEqual(v, { id: V(1), leagueId: L, fixtureType: 'challenge', fixtureId: C1, status: 'reversed', statusLabel: 'Reversed',
       homeScore: 5, awayScore: 3, createdVia: 'player', isCorrection: false, supersedesId: null, requiredSides: ['away'],
-      submittedByPlayerId: P1, createdAt: '2026-12-01T10:00:00Z', updatedAt: null, reviewedAt: null, reviewReason: null,
+      submittedByPlayerId: P1, createdAt: '2026-12-01T10:00:00Z', updatedAt: null, reviewedAt: null, reviewReason: null, overrideReason: null,
       reversedAt: '2026-12-03T00:00:00Z', reversalReason: 'Wrong fixture' });
     const t = mapResultVersion(versionRow(2, { challenge_id: null, match_id: M1, created_via: 'organiser_correction',
       submitted_by_player_id: null, required_sides: null }));
     assert.deepEqual([t.fixtureType, t.fixtureId, t.isCorrection, t.submittedByPlayerId, t.requiredSides], ['match', M1, true, null, []]);
+    assert.equal(mapResultVersion(versionRow(3, { override_reason: 'Opponent unreachable for a week' })).overrideReason,
+      'Opponent unreachable for a week');
   });
 
   test('each status is grouped correctly: open, approved, or history only', () => {

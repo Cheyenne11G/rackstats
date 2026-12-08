@@ -11,8 +11,8 @@
 //  * Explicit column lists only (never '*'). No players columns are read here,
 //    so the players column privacy of migration 0010 (user_id, email,
 //    archived_*) is never touched. Account ids are not read either:
-//    participant_user_ids, submitted_by_user_id, responded_by_user_id and
-//    entered_by_user_id are left out.
+//    participant_user_ids, submitted_by_user_id, responded_by_user_id,
+//    entered_by_user_id, organiser_reviewed_by and reversed_by are left out.
 //  * Every fetch resolves (never rejects) to
 //      { status: 'ready', ... }        data loaded (possibly empty)
 //      { status: 'unavailable', ... }  this database has no results workflow
@@ -23,7 +23,7 @@
 export const VERSION_COLUMNS = [
   'id', 'league_id', 'match_id', 'challenge_id', 'status', 'home_score', 'away_score',
   'created_via', 'supersedes_id', 'required_sides', 'submitted_by_player_id',
-  'created_at', 'updated_at', 'organiser_reviewed_at', 'review_reason', 'reversed_at', 'reversal_reason'
+  'created_at', 'updated_at', 'organiser_reviewed_at', 'review_reason', 'override_reason', 'reversed_at', 'reversal_reason'
 ].join(',');
 
 export const GAME_COLUMNS = [
@@ -120,6 +120,7 @@ export function mapResultVersion(row) {
     updatedAt: row.updated_at || null,
     reviewedAt: row.organiser_reviewed_at || null,
     reviewReason: row.review_reason || null,
+    overrideReason: row.override_reason || null,
     reversedAt: row.reversed_at || null,
     reversalReason: row.reversal_reason || null
   };

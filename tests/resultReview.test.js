@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { createSupabaseMock, ERRORS } from './helpers/supabaseMock.js';
 import {
   REVIEW_RPC, REVIEW_REASON_MIN, UNAVAILABLE_REVIEW_ERROR, INVALID_SUBMISSION_ERROR,
-  reviewReasonError, buildReviewArgs, approveResult, overrideApproveResult, rejectResult
+  reviewReasonError, buildReviewArgs, approveResult, overrideApproveResult, rejectResult, reviewActions
 } from '../src/resultReview.js';
+import { RESULT_STATUSES } from '../src/results.js';
 import { GENERIC_SUBMIT_ERROR } from '../src/resultSubmission.js';
 
 const S = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -147,6 +148,61 @@ describe('regression: never matches the old Live function', () => {
     const code = src.split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
     for (const banned of ['p_corrected_score', 'p_notes', "'approved'", "'rejected'"]) {
       assert.ok(!code.includes(banned), `resultReview.js code contains ${banned}`);
+    }
+  });
+});
+
+describe('which review actions a version offers (step 5b)', () => {
+  test('confirmed: approve + reject; pending or disputed: override + reject; final statuses: none', () => {
+    const rows = RESULT_STATUSES.map(status => [status, reviewActions({ status }, { canReview: true })]);
+    assert.deepEqual(rows, [
+      ['pending_confirmation', ['override', 'reject']], ['confirmed', ['approve', 'reject']], ['disputed', ['override', 'reject']],
+      ['approved', []], ['rejected', []], ['withdrawn', []], ['superseded', []], ['reversed', []]]);
+  });
+
+  test('nothing without review permission, or without a version; override is never offered for a confirmed result', () => {
+    for (const status of RESULT_STATUSES) {
+      assert.deepEqual(reviewActions({ status }, { canReview: false }), []);
+      assert.deepEqual(reviewActions({ status }), []);
+    }
+    assert.deepEqual(reviewActions(null, { canReview: true }), []);
+    assert.deepEqual(reviewActions(undefined, { canReview: true }), []);
+    assert.ok(!reviewActions({ status: 'confirmed' }, { canReview: true }).includes('override'));
+  });
+});
+
+describe('Match details review controls (src/RackStats.jsx source guard)', () => {
+  const read = async () => (await import('node:fs/promises')).readFile(new URL('../src/RackStats.jsx', import.meta.url), 'utf8');
+
+  test('review actions are gated by the owner/organiser check and wired to the three wrappers', async () => {
+    const src = await read();
+    assert.ok(src.includes('reviewActions(v,{canReview:canManageFixtures(currentRole)})'));
+    for (const needed of ["'approve-result'", "'override-result'", "'reject-result'", 'approveResult(supabase',
+      'overrideApproveResult(supabase', 'rejectResult(supabase', 'reviewReasonError(', 'reviewingRef.current',
+      'refreshLeagueQuietly(leagueId,leagueRequest)', 'resultsLoader.loadLeague(leagueId,{quiet:true})']) {
+      assert.ok(src.includes(needed), `RackStats.jsx is missing ${needed}`);
+    }
+    // No direct RPC call by name from the screen.
+    assert.ok(!src.includes("'organiser_review_match_result'"));
+  });
+
+  test('no reviewer or reverser account ids; Step 4 stays as it was (no Withdraw)', async () => {
+    const src = await read();
+    for (const banned of ['organiser_reviewed_by', 'reversed_by', 'withdrawMatchResult', "'withdraw-result'"]) {
+      assert.ok(!src.includes(banned), `RackStats.jsx contains ${banned}`);
+    }
+    assert.ok(src.includes('respondToMatchResult(supabase'));
+  });
+
+  test('popup wording: effects, override warning and the rejection outcome', async () => {
+    const src = await read();
+    for (const text of ['The fixture will be marked Finished with this score and player totals will be updated.',
+      'An approved result cannot simply be undone; it can only be changed later by an organiser correction or reversal.',
+      'Approving it now bypasses the normal confirmation process.',
+      'Reason for the override (at least 10 characters)', 'Reason for rejecting (at least 10 characters)',
+      'The fixture stays open and a new result can be submitted.', 'Approved by override: ',
+      'Your confirmation has been recorded.']) {
+      assert.ok(src.includes(text), `missing: ${text}`);
     }
   });
 });

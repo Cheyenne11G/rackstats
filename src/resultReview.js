@@ -1,4 +1,4 @@
-// Organiser result review (implementation step 5a). Pure helpers plus RPC
+// Organiser result review (implementation steps 5a/5b). Pure helpers plus RPC
 // wrappers; no React, no UI. Calls the existing function of migration 0003:
 //   organiser_review_match_result(p_submission_id uuid, p_decision text,
 //                                 p_override boolean, p_reason text) → uuid
@@ -46,6 +46,19 @@ export function buildReviewArgs({ submissionId, action, reason }) {
   }
   return { error: 'Review action must be approve, override or reject.' };
 }
+
+// Which review actions a version offers to someone who may review (owner or
+// organiser in the UI). The database still decides: participants (D5) and a
+// correction's author (D11) are refused there. Override is never offered for
+// a confirmed result (a normal approval covers it).
+export function reviewActions(version, { canReview = false } = {}) {
+  if (!canReview || !version) return [];
+  if (version.status === 'confirmed') return ['approve', 'reject'];
+  if (version.status === 'pending_confirmation' || version.status === 'disputed') return ['override', 'reject'];
+  return [];
+}
+
+export const REVIEW_PARTICIPANT_NOTE = 'You cannot review a fixture you took part in; the server checks this.';
 
 // Resolves (never rejects) to
 //   { status: 'ok', id } | { status: 'error' | 'unavailable', message }.
