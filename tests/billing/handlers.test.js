@@ -99,6 +99,28 @@ describe('notification endpoint (ITN)', () => {
     assert.equal((await db.query('select count(*)::int n from public.billing_events')).rows[0].n, 0);
   }));
 
+  test('only signed fields count: fields after the signature, or repeated fields, are rejected before the database', tx(async () => {
+    const deps = harness(db);
+    const form = await startCheckout(deps, 'player.a', { plan: 'player_pro', billingInterval: 'monthly' });
+    const body = itnBody(paid(form));
+    let dbCalls = 0;
+    const counting = { ...deps, admin: () => { dbCalls++; return deps.admin(); } };
+    for (const forged of [
+      `${body}&payment_status=CANCELLED`,                 // unsigned field after the signature
+      `${body}&amount_gross=0.01`,                        // repeated field after the signature
+      body.replace('payment_status=', 'payment_status=COMPLETE&payment_status='),  // repeated before it
+      body.replace(/&signature=[0-9a-f]+/, ''),           // no signature
+      `signature=x&${body.replace(/&signature=[0-9a-f]+/, '')}`  // signature first
+    ]) {
+      const r = await handleNotify({ method: 'POST', rawBody: forged, ip: PAYFAST_IP }, counting);
+      assert.equal(r.status, 400, forged.slice(-40));
+    }
+    assert.equal(dbCalls, 0);
+    assert.equal((await ent(deps, 'player.a')).player_premium, false);
+    // The untouched notification still works.
+    assert.equal((await handleNotify({ method: 'POST', rawBody: body, ip: PAYFAST_IP }, deps)).json.outcome, 'activated');
+  }));
+
   test('wrong merchant, wrong source IP and failed server confirmation are rejected', tx(async () => {
     const deps = harness(db);
     const form = await startCheckout(deps, 'player.a', { plan: 'player_pro', billingInterval: 'monthly' });

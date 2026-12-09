@@ -69,7 +69,18 @@ test('JSON body: parsed with and without helpers; invalid JSON is null', async (
   assert.deepEqual(await readJson(vercelReq('', 'application/json')), {});
 });
 
-test('oversized bodies are refused', async () => {
-  await assert.rejects(readJson(streamReq('x'.repeat(30000), 'application/json')), /too large/);
+test('oversized bodies are refused with null (a 400), never an exception (a 500 that PayFast retries)', async () => {
+  const big = JSON.stringify({ a: 'x'.repeat(30000) });
+  assert.equal(await readJson(streamReq(big, 'application/json')), null);
+  assert.equal(await readJson(vercelReq(big, 'application/json')), null);
+  assert.equal(await readFormBody(streamReq(`a=${'x'.repeat(30000)}`, FORM)), null);
   assert.equal(await readFormBody(vercelReq(`a=${'x'.repeat(30000)}`, FORM)), null);
+});
+
+test('with helpers, the consumed stream is never read: other content types are refused', async () => {
+  // A helper request whose stream would never emit 'end' again: reading it would hang.
+  const req = vercelReq('<p>', 'text/html');
+  req.on = () => { throw new Error('stream must not be read when helpers are present'); };
+  assert.equal(await readJson(req), null);
+  assert.deepEqual(await readJson(vercelReq('{"a":1}', undefined)), { a: 1 }, 'no content type: text');
 });

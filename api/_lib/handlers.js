@@ -74,12 +74,19 @@ export async function handleNotify({ method, rawBody, ip }, deps) {
   if (typeof rawBody !== 'string' || rawBody.length === 0 || rawBody.length > 20000) {
     return reply(400, { error: 'invalid_notification' });
   }
-  const pairs = [...new URLSearchParams(rawBody)];
-  const data = Object.fromEntries(pairs);
   const reject = reason => {
     deps.log?.('billing notify rejected', reason);  // reason only, never the payload
     return reply(400, { error: 'invalid_notification' });
   };
+  // The signature covers only the fields BEFORE "signature". Use only those,
+  // so nothing unsigned (a field appended after the signature, or a repeated
+  // field) can stand in for a signed value.
+  const pairs = [...new URLSearchParams(rawBody)];
+  const sigAt = pairs.findIndex(([k]) => k === 'signature');
+  if (sigAt < 1) return reject('format');
+  const signed = pairs.slice(0, sigAt);
+  if (new Set(pairs.map(([k]) => k)).size !== pairs.length) return reject('format');
+  const data = { ...Object.fromEntries(signed), signature: pairs[sigAt][1] };
 
   const expected = notificationSignature(pairs, config.passphrase);
   if (!safeEqualHex(String(data.signature || '').toLowerCase(), expected)) return reject('signature');
