@@ -22,6 +22,8 @@ export const MIGRATION_0009 = repoFile('supabase/migrations/0009_default_privile
 export const MIGRATION_0010 = repoFile('supabase/migrations/0010_players_column_privacy.sql');
 // Players archive visibility (0011): SELECT (archived_at) only; requires 0002 and 0010.
 export const MIGRATION_0011 = repoFile('supabase/migrations/0011_players_archive_visibility.sql');
+// Subscriptions and payments (0012): requires 0003 (rackstats_private).
+export const MIGRATION_0012 = repoFile('supabase/migrations/0012_subscriptions_billing.sql');
 export const DOWN_0002 = repoFile('supabase/rollback/0002_down.sql');
 export const DOWN_0003 = repoFile('supabase/rollback/0003_down.sql');
 export const DOWN_0004 = repoFile('supabase/rollback/0004_down.sql');
@@ -31,10 +33,13 @@ export const DOWN_0008 = repoFile('supabase/rollback/0008_down.sql');
 export const DOWN_0009 = repoFile('supabase/rollback/0009_down.sql');
 export const DOWN_0010 = repoFile('supabase/rollback/0010_down.sql');
 export const DOWN_0011 = repoFile('supabase/rollback/0011_down.sql');
+export const DOWN_0012 = repoFile('supabase/rollback/0012_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 // Privilege hardening, independent of the result workflow (H1, H3, H4).
 export const HARDENING = [MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
+// The full Live sequence (Phases A, B, D, E) in the approved order.
+export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];
