@@ -33,6 +33,7 @@ Check: the old app (5746dea) still signs in and lists leagues, players and fixtu
 8. `0005_results_audit_privacy.sql` (**immediately** after 0004)
 9. `0012_subscriptions_billing.sql`
 10. `0013_audit_log_sequence_privileges.sql`: changes nothing on Live, because in this order the audit-log sequence never received API-role grants. Its self-check confirms that no API role holds privileges on any sequence.
+11. `0014_billing_grace_from_period_end.sql`: fixes the grace period after a failed payment, so it runs from the period end and a late failure notice cannot restore an expired plan. Replaces one function; no table, price or privilege changes.
 
 About step 9:
 - It may run any time after 0003, but it is recommended here.
@@ -50,7 +51,7 @@ select count(*) from public.subscriptions;                                      
 In the old app, editing a player's stats is now refused (expected), so keep the gap until Phase C short.
 
 ## Phase C — deploy the new frontend 🔒 (GitHub + Vercel)
-11. Fast-forward `main` to the verified feature-branch commit and push. Vercel then deploys Production.
+12. Fast-forward `main` to the verified feature-branch commit and push. Vercel then deploys Production.
 
 Checks on https://rackstats.vercel.app:
 - Sign in, then confirm leagues, players and fixtures load.
@@ -59,8 +60,8 @@ Checks on https://rackstats.vercel.app:
 - **Subscribe** shows "Payments are not available yet". This is expected: Production has no billing variables yet.
 
 ## Phase D — player privacy 🔒 (Live SQL)
-12. `0010_players_column_privacy.sql`
-13. `0011_players_archive_visibility.sql` (**immediately** after 0010)
+13. `0010_players_column_privacy.sql`
+14. `0011_players_archive_visibility.sql` (**immediately** after 0010)
 
 Checks:
 - Players load.
@@ -87,6 +88,7 @@ Ask everyone to reload the app.
 3. On **Staging**, apply `0013_audit_log_sequence_privileges.sql`, then `0012_subscriptions_billing.sql`, one run per file.
    - 0013 removes the stray anon/authenticated privileges on `result_audit_log_id_seq`. They exist only on Staging, because 0002 ran there before 0009.
    - Check: `select relacl from pg_class where oid = 'public.result_audit_log_id_seq'::regclass;` should list only postgres and service_role.
+   - Then apply `0014_billing_grace_from_period_end.sql` (after 0012). Check: `select count(*) from public.subscriptions where grace_until > current_period_end + interval '7 days';` should be 0. A non-zero count means a row got grace from the 0012 bug; 0014 does not recalculate existing rows, so report it.
 4. Redeploy the branch, since Preview variables apply to new deployments only. On the Preview, the staging banner should show and sign-in should use the Staging test users.
 5. On the Preview URL, run through this list. After each step, check `select * from public.billing_events order by id desc limit 5;` on Staging.
    - [ ] Player Premium, monthly: the sandbox payment activates the plan and Signature Stats appear.
@@ -120,6 +122,7 @@ Ask everyone to reload the app.
   - `0012_down` refuses once any billing activity exists: fix forward from then on.
   - `0002_down` and `0004_down` refuse once results or archived players exist.
   - `0011_down` must run before `0010_down`.
+  - `0014_down` must run before `0012_down`. It restores 0012's function exactly, which re-introduces the late-failure grace bug, and does not change any rows.
   - `0013_down` is for Staging only. On Live it would *add* privileges Live never had.
 - **Frontend:**
   - Vercel Instant Rollback to 5746dea is safe **only before 0010**.

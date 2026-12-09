@@ -72,7 +72,7 @@ The Staging procedure below exercises all three.
 |---|---|
 | First `COMPLETE` | `activated`: the plan is active for 1 month or 1 year |
 | Later `COMPLETE` on the same token | `renewed`: the period is extended. A scheduled downgrade is applied when the amount equals the new price. If PayFast still charged the old price, the downgrade stays scheduled for the next renewal. Recurring notifications without `m_payment_id` are matched by token |
-| `FAILED` | `past_due`, with `grace_until` set to the period end plus 7 days. The plan stays usable until then and expires afterwards |
+| `FAILED` | `past_due`, with `grace_until` set to the period end plus 7 days (today plus 7 only when there is no period end; migration 0014). The plan stays usable until then and expires afterwards. A late notice cannot lengthen grace or restore an expired plan, and later failures never move the first grace end |
 | No renewal arrives | `renewal_due` for 7 days, then expired. This is computed from the clock, so no scheduler is needed |
 | `CANCELLED`, or the user cancels in the app | The server cancels at PayFast first, then marks the subscription `cancelled`. The plan is kept until the paid period ends, with no grace |
 | **Upgrade** (higher price, or monthly → annual) | A new checkout is paid in full now. When it is verified, the old PayFast subscription is cancelled through the API. There is no proration. A late payment on the old subscription is flagged `superseded_payment` (refund review) and cancelled again |
