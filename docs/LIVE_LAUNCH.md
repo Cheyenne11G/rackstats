@@ -1,0 +1,112 @@
+# RackStats Live launch runbook
+
+**Nothing in this file has been run against Live.** Every step marked 🔒 needs the owner's explicit approval at the time it is run. Run SQL in the Supabase **SQL Editor** of the named project, pasting **one whole file** per run. Every migration runs as a single transaction and aborts with `ABORTED … Nothing was changed.` if its guard fails. On any error: stop, change nothing else, and report the message.
+
+## Before you start (read-only)
+1. **Backup.** Take a fresh `pg_dump -Fc` of Live, as done on 2026-12-09, and keep it outside the repository.
+   - The Free plan has no managed backups or PITR.
+   - A local restore test restored all tables and row counts. Supabase-specific objects (vault, the API roles) were missing from the restore, so this is not a full recovery proof.
+2. **Audit.** Re-run audit v3 on Live and confirm:
+   - all migrations show NOT APPLIED;
+   - check 2.7 counts are 0, especially the result submissions, since 0002 aborts if any exist.
+3. **Dashboard checks.**
+   - **Data API → Exposed schemas:** `public` and `graphql_public` only. `rackstats_private` must not be listed.
+   - **Vercel:**
+     - Production serves `main` (`5746dea`).
+     - Preview environment variables point at **Staging**.
+     - The production branch is `main`.
+4. **Quiet window.** Pick a quiet time and tell organisers. **No player or league deletions** from 0004 until 0005 is done, and **no archiving** until 0011 is done.
+
+## Phase A — privilege hardening 🔒 (Live SQL)
+Run these files in order, one run per file:
+1. `0007_revoke_elevated_table_privileges.sql`
+2. `0008_function_privileges.sql`
+3. `0009_default_privileges.sql`
+
+Check: the old app (5746dea) still signs in and lists leagues, players and fixtures.
+
+## Phase B — results workflow and subscriptions 🔒 (Live SQL)
+4. `0001_organisers_can_view_league_members.sql`
+5. `0002_results_schema.sql`
+6. `0003_results_functions.sql`
+7. `0004_results_enable.sql`
+8. `0005_results_audit_privacy.sql` (**immediately** after 0004)
+9. `0012_subscriptions_billing.sql`
+
+About step 9:
+- It may run any time after 0003, but it is recommended here.
+- It is compatible with both 5746dea and the new frontend.
+- **Commercial decision before step 9:** 0012 enforces the free allowance of 1 owned league as soon as it is applied, while paid plans can only be bought once live payments are enabled. If you want new second leagues to stay possible until then, approve this one-line data change straight after 0012, and set it back to 1 when payments go live:
+  `update public.billing_settings set int_value = 1000 where key = 'free_owned_leagues';`
+
+Checks after Phase B (read-only):
+```sql
+select plan, billing_interval, amount_cents from public.billing_plans order by sort_order;                    -- 4 rows
+select grantee, privilege_type from information_schema.role_table_grants
+ where table_schema = 'public' and table_name = 'subscriptions' and grantee in ('anon','authenticated');     -- authenticated SELECT only
+select count(*) from public.subscriptions;                                                                   -- unchanged from before 0012
+```
+In the old app, editing a player's stats is now refused (expected), so keep the gap until Phase C short.
+
+## Phase C — deploy the new frontend 🔒 (GitHub + Vercel)
+10. Fast-forward `main` to the verified feature-branch commit and push. Vercel then deploys Production.
+
+Checks on https://rackstats.vercel.app:
+- Sign in, then confirm leagues, players and fixtures load.
+- Submit a result as a participant, confirm it as the opponent, then approve it as an organiser (use a test league).
+- The Membership page shows your plan and prices.
+- **Subscribe** shows "Payments are not available yet". This is expected: Production has no billing variables yet.
+
+## Phase D — player privacy 🔒 (Live SQL)
+11. `0010_players_column_privacy.sql`
+12. `0011_players_archive_visibility.sql` (**immediately** after 0010)
+
+Checks:
+- Players load.
+- Archive and restore work.
+- The browser network tab shows no `email` in player responses.
+
+Ask everyone to reload the app.
+
+## Phase E — payments 🔒 (Staging first, then Live)
+
+### E1. Staging and sandbox (approved as routine testing)
+1. Configure Vercel **Preview** environment variables, as listed in `.env.example`:
+   - **Staging** `SUPABASE_URL` and keys;
+   - `PAYFAST_MODE=sandbox`;
+   - the sandbox merchant ID, key and passphrase.
+2. Allow PayFast to reach the Preview `/api/billing/notify`, which Deployment Protection may block.
+3. Apply `0012` on **Staging**.
+4. On the Preview URL, run through this list. After each step, check `select * from public.billing_events order by id desc limit 5;` on Staging.
+   - [ ] Player Premium, monthly: the sandbox payment activates the plan and Signature Stats appear.
+   - [ ] Annual Player Premium: the price is R499 and the frequency is annual.
+   - [ ] Organiser plan with 2 extra leagues: R349, and a limit of 5 leagues.
+   - [ ] Upgrade Organiser → Club: the old sandbox subscription is cancelled at PayFast.
+   - [ ] Downgrade Club → Organiser: scheduled, and the PayFast amount is updated in the sandbox dashboard.
+   - [ ] Cancel: the plan is kept until the period end, and the PayFast subscription is cancelled.
+   - [ ] Cancel at the PayFast checkout: "Payment cancelled", nothing granted.
+   - [ ] A failed renewal, if the sandbox can simulate one: `past_due`, then grace. **Confirm the `payment_status` value PayFast sends.**
+   - [ ] Confirm the API `amount` is in cents: an update to 14900 shows R149.00 at PayFast.
+
+### E2. Live payments 🔒🔒 (real money)
+1. Get PayFast merchant approval. Set the live passphrase and enable recurring billing and the API.
+2. If you raised `free_owned_leagues`, set it back to 1 🔒.
+3. Configure Vercel **Production** server variables 🔒:
+   - Live `SUPABASE_URL`;
+   - Live `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`;
+   - `PAYFAST_MODE=live` and `PAYFAST_LIVE_PAYMENTS=enabled`;
+   - the live merchant ID, key and passphrase;
+   - `APP_BASE_URL=https://rackstats.vercel.app`.
+
+   Then redeploy 🔒.
+4. Make one real low-risk purchase, such as Player Premium monthly with the owner's own card. Verify the activation, then cancel it, and refund it in the PayFast dashboard if wanted.
+
+## Rollback
+- **Migrations:** run the down files in reverse order.
+  - `0012_down` refuses once any billing activity exists: fix forward from then on.
+  - `0002_down` and `0004_down` refuse once results or archived players exist.
+  - `0011_down` must run before `0010_down`.
+- **Frontend:**
+  - Vercel Instant Rollback to 5746dea is safe **only before 0010**.
+  - After 0010, roll back the database first (`0011_down`, then `0010_down`), which re-exposes emails. Avoid this.
+- **Payments:** remove `PAYFAST_LIVE_PAYMENTS` (or set `PAYFAST_MODE=sandbox`) and redeploy. Checkouts stop at once. Existing PayFast subscriptions keep billing until they are cancelled in PayFast.

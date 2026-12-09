@@ -18,6 +18,12 @@ npm run build
 npm run preview
 ```
 
+## Subscriptions, payments and launch
+
+- `docs/BILLING.md`: plans, the PayFast integration, security model and provider setup.
+- `docs/LIVE_LAUNCH.md`: the approved, step-by-step Live migration and deployment runbook.
+- Server code for payments lives in `api/` (Vercel functions) and needs server-only environment variables (see `.env.example`).
+
 ## Included in this build
 
 - Dark, mobile-first dashboard and navigation
