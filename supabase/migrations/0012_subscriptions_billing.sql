@@ -632,7 +632,15 @@ begin
   end if;
 
   if coalesce(p_event ->> 'm_payment_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-    v_outcome := 'rejected_unknown_checkout';
+    -- A recurring notification without our checkout id: find the checkout by
+    -- the subscription token, which a verified first payment bound to it.
+    if v_token is not null then
+      select * into v_chk from public.billing_checkouts c
+       where c.provider = 'payfast' and c.provider_subscription_id = v_token for update;
+    end if;
+    if v_token is null or not found then
+      v_outcome := 'rejected_unknown_checkout';
+    end if;
   else
     select * into v_chk from public.billing_checkouts c where c.id = (p_event ->> 'm_payment_id')::uuid for update;
     if not found then
@@ -657,6 +665,9 @@ begin
           v_sub.plan := v_sub.scheduled_plan;
           v_sub.additional_leagues := v_sub.scheduled_additional_leagues;
           v_sub.amount_cents := v_sub.scheduled_amount_cents;
+          v_sub.scheduled_plan := null;
+          v_sub.scheduled_additional_leagues := null;
+          v_sub.scheduled_amount_cents := null;
           v_detail := 'scheduled change applied';
         elsif v_amount <> v_sub.amount_cents then
           v_outcome := 'rejected_amount';
@@ -670,7 +681,10 @@ begin
               status = 'active', current_period_start = v_start,
               current_period_end = v_start + make_interval(months => v_months),
               grace_until = null, last_payment_at = now(),
-              scheduled_plan = null, scheduled_additional_leagues = null, scheduled_amount_cents = null,
+              -- Kept when PayFast charged the old amount (its update was not
+              -- in effect yet for this charge): it applies at a later renewal.
+              scheduled_plan = v_sub.scheduled_plan, scheduled_additional_leagues = v_sub.scheduled_additional_leagues,
+              scheduled_amount_cents = v_sub.scheduled_amount_cents,
               updated_at = now()
            where s.id = v_sub.id;
           v_outcome := 'renewed';
@@ -781,7 +795,8 @@ as $function$
            'amount_cents', s.amount_cents, 'additional_leagues', s.additional_leagues,
            'payment_provider', s.payment_provider, 'token', s.provider_subscription_id,
            'current_period_end', s.current_period_end,
-           'scheduled_plan', s.scheduled_plan, 'scheduled_amount_cents', s.scheduled_amount_cents)
+           'scheduled_plan', s.scheduled_plan, 'scheduled_additional_leagues', s.scheduled_additional_leagues,
+           'scheduled_amount_cents', s.scheduled_amount_cents)
     from public.subscriptions s
    where s.user_id = p_user_id and s.subscription_type = p_subscription_type;
 $function$;

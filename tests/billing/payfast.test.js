@@ -67,6 +67,14 @@ test('subscription checkout form: PayFast fields, monthly/annual frequency, vali
   assert.equal(f.return_url, 'https://rackstats.example/?billing=return');
   assert.equal('passphrase' in f, false, 'the passphrase never leaves the server');
   assert.equal(form.fields.at(-1)[0], 'signature');
+  // Sandbox on a protected Preview: the notification URL carries the bypass
+  // secret, and the signature covers it.
+  const bypassed = buildSubscriptionCheckout({ config: { ...config, notifyBypass: 'Abc123_secret-XYZ456' }, checkout, buyerEmail: 'p@example.com', baseUrl: 'https://rackstats.example' });
+  const g = Object.fromEntries(bypassed.fields);
+  assert.equal(g.notify_url, 'https://rackstats.example/api/billing/notify?x-vercel-protection-bypass=Abc123_secret-XYZ456');
+  assert.equal(g.return_url, f.return_url, 'only the notification URL carries it');
+  assert.equal(g.signature, checkoutSignature(bypassed.fields.slice(0, -1), config.passphrase));
+  assert.notEqual(g.signature, f.signature);
   assert.equal(f.signature, checkoutSignature(form.fields.slice(0, -1), config.passphrase));
   assert.deepEqual(form.fields.slice(0, 5).map(x => x[0]), ['merchant_id', 'merchant_key', 'return_url', 'cancel_url', 'notify_url']);
   const monthly = buildSubscriptionCheckout({ config: { ...config, mode: 'live' }, checkout: { ...checkout, billing_interval: 'monthly', amount_cents: 4900 }, baseUrl: 'https://x.example' });

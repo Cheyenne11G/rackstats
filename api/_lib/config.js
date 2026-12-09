@@ -10,6 +10,12 @@
 //   PAYFAST_MERCHANT_ID, PAYFAST_MERCHANT_KEY, PAYFAST_PASSPHRASE
 //   APP_BASE_URL                 https://… (optional; defaults to https://$VERCEL_URL)
 //   PAYFAST_LIVE_PAYMENTS        must be exactly "enabled" for PAYFAST_MODE=live
+//   PAYFAST_NOTIFY_PROTECTION_BYPASS  optional, sandbox on Preview only: a
+//                                dedicated Vercel "Protection Bypass for
+//                                Automation" secret, added to notify_url so
+//                                PayFast's notification can pass Vercel
+//                                Authentication. Refused in live mode and on
+//                                Production. Revoke it after sandbox testing.
 import { LIVE_PROJECT_REF, projectRefFromUrl } from '../../src/env.js';
 
 export class BillingConfigError extends Error {}
@@ -45,6 +51,16 @@ export function loadBillingConfig(env = process.env) {
     if (projectRef && projectRef !== LIVE_PROJECT_REF) problems.push('PAYFAST_MODE=live may only be used with the Live project');
   }
   if (mode === 'sandbox' && projectRef === LIVE_PROJECT_REF) problems.push('sandbox payments may not use the Live project');
+  // On Vercel, real payments only on a Production deployment.
+  const vercelEnv = env.VERCEL_ENV ? String(env.VERCEL_ENV).trim() : '';
+  if (mode === 'live' && vercelEnv && vercelEnv !== 'production') problems.push('PAYFAST_MODE=live is only allowed on a Production deployment');
+
+  const notifyBypass = env.PAYFAST_NOTIFY_PROTECTION_BYPASS ? String(env.PAYFAST_NOTIFY_PROTECTION_BYPASS).trim() : '';
+  if (notifyBypass) {
+    if (mode !== 'sandbox') problems.push('PAYFAST_NOTIFY_PROTECTION_BYPASS is only allowed with PAYFAST_MODE=sandbox');
+    if (vercelEnv === 'production') problems.push('PAYFAST_NOTIFY_PROTECTION_BYPASS is not allowed on Production');
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(notifyBypass)) problems.push('PAYFAST_NOTIFY_PROTECTION_BYPASS has an unexpected format');
+  }
 
   let baseUrl = (env.APP_BASE_URL || (env.VERCEL_URL ? `https://${env.VERCEL_URL}` : '')).trim().replace(/\/+$/, '');
   if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(baseUrl)) problems.push('APP_BASE_URL (or VERCEL_URL) must be an https origin');
@@ -54,5 +70,5 @@ export function loadBillingConfig(env = process.env) {
     err.problems = problems;  // names only, never values
     throw err;
   }
-  return { supabaseUrl, publishableKey, secretKey, mode, merchantId, merchantKey, passphrase, baseUrl, projectRef };
+  return { supabaseUrl, publishableKey, secretKey, mode, merchantId, merchantKey, passphrase, baseUrl, projectRef, notifyBypass: notifyBypass || null };
 }

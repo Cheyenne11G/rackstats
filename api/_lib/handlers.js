@@ -174,10 +174,19 @@ export async function handleManage({ method, headers, body }, deps) {
     try {
       await deps.payfastCall({ config, token: change.token, action: 'update', body: { amount: change.amount_cents } });
     } catch {
-      if (change.outcome === 'scheduled') {
-        await admin.rpc('billing_clear_scheduled_change', { p_user_id: userId, p_subscription_type: type });
-      }
-      await admin.rpc('billing_log_provider_call', { p_user_id: userId, p_action: 'update', p_token: change.token, p_outcome: 'failed' });
+      // PayFast still charges what it charged before, so put the schedule back
+      // exactly as it was (a renewal must keep matching an expected amount).
+      const restored = sub.scheduled_plan
+        ? await admin.rpc('billing_schedule_change', {
+          p_user_id: userId, p_subscription_type: type,
+          p_plan: sub.scheduled_plan, p_additional_leagues: sub.scheduled_additional_leagues ?? 0
+        })
+        : await admin.rpc('billing_clear_scheduled_change', { p_user_id: userId, p_subscription_type: type });
+      if (restored.error) deps.log?.('billing manage: could not restore the previous schedule');
+      await admin.rpc('billing_log_provider_call', {
+        p_user_id: userId, p_action: 'update', p_token: change.token,
+        p_outcome: restored.error ? 'failed_restore_failed' : 'failed'
+      });
       return reply(502, { error: 'provider_failed', message: 'PayFast could not update the subscription. Nothing was changed; please try again.' });
     }
     await admin.rpc('billing_log_provider_call', { p_user_id: userId, p_action: 'update', p_token: change.token, p_outcome: change.outcome });

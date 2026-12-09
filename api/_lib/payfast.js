@@ -75,6 +75,15 @@ export const centsToRand = cents => {
   return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 };
 
+// The notification URL. On a protected Vercel Preview (sandbox only, enforced
+// in config.js) it carries a dedicated protection-bypass secret, because
+// PayFast cannot send custom headers. Only the notification needs it: the
+// buyer's browser returns to the Preview with its own Vercel login.
+export function notifyUrl(baseUrl, bypass) {
+  const url = `${baseUrl}/api/billing/notify`;
+  return bypass ? `${url}?x-vercel-protection-bypass=${encodeURIComponent(bypass)}` : url;
+}
+
 // Builds the signed checkout form for a subscription. Field order follows
 // PayFast's attribute order; the browser only posts it, it cannot change it
 // without breaking the signature.
@@ -85,7 +94,7 @@ export function buildSubscriptionCheckout({ config, checkout, buyerEmail, baseUr
     ['merchant_key', config.merchantKey],
     ['return_url', `${baseUrl}/?billing=return`],
     ['cancel_url', `${baseUrl}/?billing=cancelled`],
-    ['notify_url', `${baseUrl}/api/billing/notify`],
+    ['notify_url', notifyUrl(baseUrl, config.notifyBypass)],
     ['email_address', buyerEmail || ''],
     ['m_payment_id', checkout.checkout_id],
     ['amount', amount],

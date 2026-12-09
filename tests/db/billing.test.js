@@ -323,6 +323,41 @@ describe('payment lifecycle (verified events only)', () => {
     });
   });
 
+  test('a renewal still charged at the old amount keeps the scheduled change for a later renewal', async () => {
+    await inTx(db, async ctx => {
+      const { checkout: c, token } = await subscribe(ctx, 'organiser', 'club');
+      const uid = await userId(db, 'organiser');
+      await svc(ctx, "select public.billing_schedule_change($1, 'organiser', 'organiser_pro', 0)", [uid]);
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, amount_cents: 39900 })).outcome, 'renewed');
+      let sub = (await status(ctx, 'organiser')).subscriptions[0];
+      assert.deepEqual([sub.plan, sub.amount_cents, sub.scheduled_plan, sub.scheduled_amount_cents], ['club', 39900, 'organiser_pro', 14900]);
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, amount_cents: 14900 })).outcome, 'renewed');
+      sub = (await status(ctx, 'organiser')).subscriptions[0];
+      assert.deepEqual([sub.plan, sub.amount_cents, sub.scheduled_plan], ['organiser_pro', 14900, null]);
+    });
+  });
+
+  test('a recurring notification without m_payment_id is matched by its token only', async () => {
+    await inTx(db, async ctx => {
+      const { token } = await subscribe(ctx, 'player.a', 'player_pro');
+      assert.equal((await notify(ctx, { token, amount_cents: 4900 })).outcome, 'renewed');
+      assert.equal((await notify(ctx, { m_payment_id: '', token, amount_cents: 4900 })).outcome, 'renewed');
+      assert.equal((await notify(ctx, { token: 'tok-unknown-123', amount_cents: 4900 })).outcome, 'rejected_unknown_checkout');
+      assert.equal((await notify(ctx, { amount_cents: 4900 })).outcome, 'rejected_unknown_checkout');
+      assert.equal((await notify(ctx, { token, payment_status: 'CANCELLED' })).outcome, 'cancelled');
+    });
+  });
+
+  test('billing_get_subscription returns the scheduled change in full (server restore needs it)', async () => {
+    await inTx(db, async ctx => {
+      await subscribe(ctx, 'organiser', 'organiser_pro', { extra: 2 });
+      const uid = await userId(db, 'organiser');
+      await svc(ctx, "select public.billing_schedule_change($1, 'organiser', 'organiser_pro', 1)", [uid]);
+      const s = (await svc(ctx, "select public.billing_get_subscription($1, 'organiser') r", [uid])).rows[0].r;
+      assert.deepEqual([s.scheduled_plan, s.scheduled_additional_leagues, s.scheduled_amount_cents], ['organiser_pro', 1, 24900]);
+    });
+  });
+
   test('choosing the current plan clears a scheduled change', async () => {
     await inTx(db, async ctx => {
       await subscribe(ctx, 'organiser', 'club');
@@ -438,6 +473,35 @@ describe('0012 migration safety', () => {
     const d = await buildDb({ migrations: [...HARDENING, ...RESULTS, MIGRATION_0012, MIGRATION_0010, MIGRATION_0011] });
     const full = await buildDb({ migrations: LIVE_SEQUENCE });
     assert.deepEqual(await privilegeSnapshot(d), await privilegeSnapshot(full));
+  });
+
+  test('current Staging order works: 0001–0005, 0007–0009, 0010, 0011, then 0012 (same changes as on Live)', async () => {
+    // Staging applied 0002–0005 before 0009, so it differs from the Live
+    // order by one pre-existing grant set (result_audit_log_id_seq). 0012 must
+    // make exactly the same privilege changes on both.
+    const delta = async migrations => {
+      const d = await buildDb({ migrations });
+      const before = await privilegeSnapshot(d);
+      await d.exec(MIGRATION_0012);
+      const after = await privilegeSnapshot(d);
+      return { d, before, added: after.filter(x => !before.includes(x)), removed: before.filter(x => !after.includes(x)) };
+    };
+    const { d: staging, before: stagingBefore, ...stagingDelta } = await delta([...RESULTS, ...HARDENING, MIGRATION_0010, MIGRATION_0011]);
+    const { d: _live, before: _lb, ...liveDelta } = await delta([...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011]);
+    assert.deepEqual(stagingDelta, liveDelta);
+    // The rollback restores Staging exactly (then 0012 can be applied again).
+    await staging.exec(DOWN_0012);
+    assert.deepEqual(await privilegeSnapshot(staging), stagingBefore);
+    await staging.exec(MIGRATION_0012);
+    assert.ok(stagingDelta.removed.includes('table public.subscriptions anon TRUNCATE grantable=false') ||
+              stagingDelta.removed.some(x => x.startsWith('table public.subscriptions anon')), 'H2 fixed on Staging too');
+    // The current frontend's calls on that database.
+    await inTx(staging, async ctx => {
+      await createLeague(ctx, 'organiser', 'Staging League');
+      await rpcAs(ctx, 'player.a', 'select public.billing_catalog()');
+      await rpcAs(ctx, 'player.a', 'select public.my_billing_status()');
+      await rpcAs(ctx, 'organiser', 'select id, plan, status from public.subscriptions where user_id = auth.uid()');
+    });
   });
 
   test('the 5746dea frontend calls still work right after 0012 (before 0010)', async () => {

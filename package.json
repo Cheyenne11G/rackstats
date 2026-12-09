@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --mode staging --host 0.0.0.0",
     "dev:live": "vite --mode live --host 0.0.0.0",
-    "build": "vite build",
+    "build": "node scripts/build-mode.mjs",
     "build:staging": "vite build --mode staging --outDir dist-staging",
     "preview": "vite preview --host 0.0.0.0",
     "preview:staging": "vite preview --mode staging --outDir dist-staging --host 0.0.0.0",

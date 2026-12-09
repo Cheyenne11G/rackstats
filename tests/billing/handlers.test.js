@@ -209,6 +209,24 @@ describe('manage endpoint', () => {
     assert.equal(e.subs[0].scheduled_plan, 'organiser_pro');
   }));
 
+  test('change: if PayFast refuses a second change, the earlier schedule (still at PayFast) is put back', tx(async () => {
+    const ok = harness(db);
+    const form = await startCheckout(ok, 'owner', { plan: 'club', billingInterval: 'monthly' });
+    await notifyWith(ok, paid(form));
+    const first = await handleManage({ method: 'POST', headers: auth('owner'), body: { action: 'change', subscriptionType: 'organiser', plan: 'organiser_pro', additionalLeagues: 2 } }, ok);
+    assert.equal(first.status, 200);
+    const down = harness(db, { payfastFails: true });
+    for (const body of [
+      { action: 'change', subscriptionType: 'organiser', plan: 'organiser_pro', additionalLeagues: 0 },  // another downgrade
+      { action: 'change', subscriptionType: 'organiser', plan: 'club', additionalLeagues: 0 }            // back to the current plan
+    ]) {
+      const r = await handleManage({ method: 'POST', headers: auth('owner'), body }, down);
+      assert.equal(r.status, 502);
+      const sub = (await ent(ok, 'owner')).subs[0];
+      assert.deepEqual([sub.scheduled_plan, sub.scheduled_additional_leagues, sub.scheduled_amount_cents], ['organiser_pro', 2, 34900]);
+    }
+  }));
+
   test('change: if PayFast refuses the update, the scheduled change is undone', tx(async () => {
     const ok = harness(db);
     const form = await startCheckout(ok, 'owner', { plan: 'club', billingInterval: 'monthly' });
