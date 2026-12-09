@@ -164,6 +164,48 @@ describe('notification endpoint (ITN)', () => {
     assert.equal(e.player_premium, true);
   }));
 
+  test('a late FAILED notification through the endpoint: validated, then grace = period end + 7 days', tx(async () => {
+    const deps = harness(db);
+    const form = await startCheckout(deps, 'player.a', { plan: 'player_pro', billingInterval: 'monthly' });
+    const first = paid(form);
+    assert.equal((await notifyWith(deps, first)).json.outcome, 'activated');
+    const token = first.token;
+    // The renewal was due 4 days ago (now() is fixed inside this transaction).
+    const where = "user_id = (select id from auth.users where email = 'player.a@rackstats.test') and subscription_type = 'player'";
+    await db.query(`update public.subscriptions set current_period_end = now() - interval '4 days' where ${where}`);
+    const row = async () => (await db.query(
+      `select status, grace_until, current_period_end, grace_until = current_period_end + interval '7 days' as from_end,
+              grace_until = now() + interval '3 days' as three_left
+         from public.subscriptions where ${where}`)).rows[0];
+    const untouched = await row();
+    assert.equal(untouched.grace_until, null);
+
+    const failed = paid(form, { token, payment_status: 'FAILED' });
+    const body = itnBody(failed);
+    // Request validation first: none of these reach the database.
+    assert.equal((await notifyWith(deps, failed, { passphrase: 'not-the-passphrase' })).status, 400, 'bad signature');
+    assert.equal((await handleNotify({ method: 'POST', rawBody: body.replace('FAILED', 'COMPLETE'), ip: PAYFAST_IP }, deps)).status, 400, 'tampered field');
+    assert.equal((await handleNotify({ method: 'POST', rawBody: `${body}&payment_status=COMPLETE`, ip: PAYFAST_IP }, deps)).status, 400, 'field after the signature');
+    assert.equal((await notifyWith(deps, failed, { ip: '203.0.113.9' })).status, 400, 'not from PayFast');
+    assert.equal((await notifyWith(harness(db, { confirm: () => false }), failed)).status, 400, 'PayFast did not confirm');
+    assert.equal((await handleNotify({ method: 'GET', rawBody: body, ip: PAYFAST_IP }, deps)).status, 405);
+    assert.deepEqual(await row(), untouched);
+    assert.equal((await ent(deps, 'player.a')).subs[0].effective_status, 'renewal_due');
+
+    // The genuine notification: past_due, grace from the period end (3 days left, not 7).
+    const r = await handleNotify({ method: 'POST', rawBody: body, ip: PAYFAST_IP }, deps);
+    assert.deepEqual([r.status, r.json.outcome], [200, 'payment_failed']);
+    const after = await row();
+    assert.deepEqual([after.status, after.from_end, after.three_left], ['past_due', true, true]);
+    const e = await ent(deps, 'player.a');
+    assert.equal(e.subs[0].effective_status, 'past_due');
+    assert.equal(e.player_premium, true);
+    // A replay changes nothing.
+    const again = await handleNotify({ method: 'POST', rawBody: body, ip: PAYFAST_IP }, deps);
+    assert.deepEqual([again.status, again.json.outcome], [200, 'duplicate']);
+    assert.deepEqual(await row(), after);
+  }));
+
   test('upgrade cancels the replaced subscription at PayFast', tx(async () => {
     const deps = harness(db);
     const f1 = await startCheckout(deps, 'owner', { plan: 'organiser_pro', billingInterval: 'monthly' });

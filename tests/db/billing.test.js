@@ -266,6 +266,93 @@ describe('payment lifecycle (verified events only)', () => {
     });
   });
 
+  // The billing fields of player.a's Player subscription, as stored.
+  const subRow = ctx => ctx.priv(async d => (await d.query(
+    `select plan, status, amount_cents, current_period_start, current_period_end, grace_until, last_payment_at,
+            cancel_at_period_end, provider_subscription_id
+       from public.subscriptions where user_id = $1 and subscription_type = 'player'`, [await userId(d, 'player.a')])).rows[0]);
+  const eventOutcome = (ctx, pfid) => ctx.priv(async d => (await d.query(
+    'select outcome, payment_status from public.billing_events where provider_payment_id = $1', [pfid])).rows);
+
+  test('an unknown payment_status is recorded as rejected_status and changes nothing', async () => {
+    await inTx(db, async ctx => {
+      // On an active subscription: no change to plan, status or dates.
+      const { checkout: c, token } = await subscribe(ctx, 'player.a', 'player_pro');
+      await age(ctx, 'player.a', 'player', "current_period_end = now() - interval '2 days'");
+      const before = await subRow(ctx);
+      const stBefore = await status(ctx, 'player.a');
+      const ev = { event_key: 'unk-1:REFUNDED', pf_payment_id: 'unk-1', payment_status: 'REFUNDED', m_payment_id: c.checkout_id, token, amount_cents: 4900 };
+      assert.equal((await svc(ctx, 'select public.billing_apply_payfast_event($1::jsonb) r', [JSON.stringify(ev)])).rows[0].r.outcome, 'rejected_status');
+      assert.deepEqual(await subRow(ctx), before);
+      const stAfter = await status(ctx, 'player.a');
+      assert.equal(stAfter.subscriptions[0].effective_status, 'renewal_due');
+      assert.deepEqual(stAfter.entitlements, stBefore.entitlements);
+      assert.deepEqual(await eventOutcome(ctx, 'unk-1'), [{ outcome: 'rejected_status', payment_status: 'REFUNDED' }]);
+      // A replay is a duplicate, not a second record.
+      assert.equal((await svc(ctx, 'select public.billing_apply_payfast_event($1::jsonb) r', [JSON.stringify(ev)])).rows[0].r.outcome, 'duplicate');
+      assert.equal((await eventOutcome(ctx, 'unk-1')).length, 1);
+      // On a pending checkout: nothing is activated and the checkout stays pending.
+      const c2 = await checkout(ctx, 'player.b', 'player_pro');
+      assert.equal((await notify(ctx, { m_payment_id: c2.checkout_id, token: 'tok-unk-2', payment_status: '', amount_cents: 4900 })).outcome, 'rejected_status');
+      assert.equal((await ent(ctx, 'player.b')).player_premium, false);
+      const chk = await ctx.priv(d => d.query('select status, provider_subscription_id from public.billing_checkouts where id = $1', [c2.checkout_id]));
+      assert.deepEqual(chk.rows[0], { status: 'pending', provider_subscription_id: null });
+    });
+  });
+
+  test('PENDING is ignored: it cannot activate or renew, and does not block the later COMPLETE', async () => {
+    await inTx(db, async ctx => {
+      // A pending checkout: PENDING with a token and the right amount grants nothing.
+      const c = await checkout(ctx, 'player.a', 'player_pro');
+      const pending = { event_key: 'pend-1:PENDING', pf_payment_id: 'pend-1', payment_status: 'PENDING', m_payment_id: c.checkout_id, token: 'tok-pend', amount_cents: c.amount_cents };
+      assert.equal((await svc(ctx, 'select public.billing_apply_payfast_event($1::jsonb) r', [JSON.stringify(pending)])).rows[0].r.outcome, 'ignored');
+      assert.equal((await ent(ctx, 'player.a')).player_premium, false);
+      assert.equal(await subRow(ctx), undefined, 'no subscription row is created');
+      // The same payment completing afterwards still activates.
+      const complete = { ...pending, event_key: 'pend-1:COMPLETE', payment_status: 'COMPLETE' };
+      assert.equal((await svc(ctx, 'select public.billing_apply_payfast_event($1::jsonb) r', [JSON.stringify(complete)])).rows[0].r.outcome, 'activated');
+      assert.equal((await ent(ctx, 'player.a')).player_premium, true);
+      // A lapsed subscription: PENDING on its token does not renew it.
+      await age(ctx, 'player.a', 'player', "current_period_end = now() - interval '10 days'");
+      const before = await subRow(ctx);
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token: 'tok-pend', payment_status: 'PENDING', amount_cents: 4900 })).outcome, 'ignored');
+      assert.deepEqual(await subRow(ctx), before);
+      const st = await status(ctx, 'player.a');
+      assert.equal(st.subscriptions[0].effective_status, 'expired');
+      assert.equal(st.entitlements.player_premium, false);
+    });
+  });
+
+  test('CANCELLED after the period end grants no grace: access ends at once', async () => {
+    await inTx(db, async ctx => {
+      // During the missed-renewal window (renewal_due, still usable)...
+      const { checkout: c, token } = await subscribe(ctx, 'player.a', 'player_pro');
+      await age(ctx, 'player.a', 'player', "current_period_end = now() - interval '2 days'");
+      assert.equal((await ent(ctx, 'player.a')).player_premium, true);
+      const end = (await subRow(ctx)).current_period_end;
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, payment_status: 'CANCELLED', amount_cents: null })).outcome, 'cancelled');
+      const row = await subRow(ctx);
+      assert.deepEqual([row.status, row.grace_until, row.current_period_end], ['cancelled', null, end]);
+      let st = await status(ctx, 'player.a');
+      assert.equal(st.subscriptions[0].effective_status, 'expired');
+      assert.equal(st.entitlements.player_premium, false);
+    });
+    await inTx(db, async ctx => {
+      // ...and during a failed-payment grace (past_due): the grace is not kept.
+      const { checkout: c, token } = await subscribe(ctx, 'player.a', 'player_pro');
+      await age(ctx, 'player.a', 'player', "current_period_end = now() - interval '1 day'");
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, payment_status: 'FAILED' })).outcome, 'payment_failed');
+      assert.equal((await ent(ctx, 'player.a')).player_premium, true);
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, payment_status: 'CANCELLED', amount_cents: null })).outcome, 'cancelled');
+      const st = await status(ctx, 'player.a');
+      assert.equal(st.subscriptions[0].effective_status, 'expired');
+      assert.equal(st.entitlements.player_premium, false);
+      // A later FAILED cannot bring it back either.
+      assert.equal((await notify(ctx, { m_payment_id: c.checkout_id, token, payment_status: 'FAILED' })).outcome, 'payment_failed');
+      assert.equal((await ent(ctx, 'player.a')).player_premium, false);
+    });
+  });
+
   test('user cancellation through the server marks the plan cancelled (token must match)', async () => {
     await inTx(db, async ctx => {
       const { token } = await subscribe(ctx, 'player.a', 'player_pro');
