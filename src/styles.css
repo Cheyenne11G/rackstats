@@ -120,3 +120,22 @@
 .filter-toggle:hover{color:var(--text);border-color:#46524a}
 .filter-toggle.active{color:var(--green);border-color:#9be56466;background:#9be5641a}
 .filter-toggle:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+
+/* BILLING (Membership page) */
+.billing-current-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;padding:20px}
+.billing-current{display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-width:0}
+.billing-current h3{margin:4px 0 6px}
+.billing-current p{margin:4px 0;font-size:13px;line-height:1.5}
+.billing-status-active,.billing-status-renewal_due{color:var(--green)}
+.billing-status-past_due{color:#f0b35b}
+.billing-status-cancelled,.billing-status-expired{color:var(--muted)}
+.billing-notice{align-items:center}
+.billing-extra{display:flex;flex-direction:column;gap:8px;font-size:12px;opacity:.85}
+.billing-extra span{display:inline-flex;align-items:center;gap:12px}
+.billing-extra button{min-width:36px;padding:6px 10px}
+.membership-card .primary-btn,.membership-card .secondary-btn{margin-top:auto}
+.billing-history{display:flex;flex-direction:column;padding:8px 20px 20px}
+.billing-history-row{display:grid;grid-template-columns:110px 1fr auto;gap:12px;padding:10px 0;border-bottom:1px solid #ffffff10;font-size:13px}
+.billing-footnote{font-size:12px;padding:0 4px}
+.insights-h2h{margin-top:14px}
+@media (max-width:600px){.billing-current-grid{padding:14px}.billing-history-row{grid-template-columns:1fr auto}.billing-history-row span:first-child{grid-column:1/-1;opacity:.7}}

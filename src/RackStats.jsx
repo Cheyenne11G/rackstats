@@ -15,6 +15,8 @@ import { respondToMatchResult, canRespondTo, waitingSides, disputeReasonError, O
 import { buildResultSubmission, submitMatchResult, submissionAvailability, teamRoster, teamScore } from './resultSubmission.js';
 import { approveResult, overrideApproveResult, rejectResult, reviewActions, reviewReasonError, REVIEW_PARTICIPANT_NOTE } from './resultReview.js';
 import { mapPlayerRow, createPlayerLoader, isArchived, activePlayers, visiblePlayers, archivedPlayerIds, playerOptions } from './players.js';
+import MembershipPage from './MembershipPage.jsx';
+import { loadBilling, loadInsights, takeBillingReturn } from './billing.js';
 import { OPENING_STAT_KEYS, fetchOpeningStats, setOpeningStats, archivePlayer, restorePlayer, openingStatsReasonError, archiveReasonError, restoreReasonError } from './playerAdmin.js';
 
 const initial = {
@@ -261,8 +263,12 @@ const [leagueName, setLeagueName] = useState('');
 const [inviteCode, setInviteCode] = useState('');
 const [authMode,setAuthMode] = useState('signup');
 const [user, setUser] = useState(null);
-const [subscriptions, setSubscriptions] = useState([]);
-const [subscriptionLoading, setSubscriptionLoading] = useState(false);
+// Plans and prices from the database (src/billing.js). null = loading.
+const [billing, setBilling] = useState(null);
+const [billingReturn, setBillingReturn] = useState(() => (typeof window === 'undefined' ? null : takeBillingReturn(window)));
+const billingRequestRef = useRef(0);
+// Player Premium insights for the open profile (server-enforced RPC).
+const [insights, setInsights] = useState({ playerId: null, state: 'idle', data: null, error: null });
 const [currentRole, setCurrentRole] = useState(null);
 const [leagueMembers, setLeagueMembers] = useState([]);
 const [dataLoading, setDataLoading] = useState(false);
@@ -367,40 +373,37 @@ useEffect(() => {
   loadUserWorkspace(user.id);
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [user?.id]);
+const reloadBilling = async () => {
+  const id = ++billingRequestRef.current;
+  if (!user) { setBilling(null); return; }
+  const r = await loadBilling(supabase);
+  if (id !== billingRequestRef.current) return;
+  setBilling(r.ok ? { status: r.status, catalog: r.catalog } : { error: r.error });
+};
 useEffect(() => {
+  setBilling(null);
+  reloadBilling();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [user?.id]);
+// Returning from PayFast opens the Membership page (the plan itself only
+// changes once PayFast's verified notification has been processed).
+useEffect(() => {
+  if (billingReturn && user?.id) setPage('membership');
+}, [billingReturn, user?.id]);
+const insightsPlayerId = page === 'player' ? selectedPlayer?.id ?? null : null;
+const premiumForInsights = billing?.status?.entitlements?.player_premium === true;
+useEffect(() => {
+  if (!insightsPlayerId || !premiumForInsights) return undefined;
   let cancelled = false;
-
-  const loadSubscriptions = async () => {
-    if (!user) {
-      setSubscriptions([]);
-      return;
-    }
-
-    setSubscriptionLoading(true);
-
-    const { data: rows, error } = await supabase
-      .from('subscriptions')
-      .select('*')
-      .eq('user_id', user.id);
-
+  setInsights({ playerId: insightsPlayerId, state: 'loading', data: null, error: null });
+  loadInsights(supabase, insightsPlayerId).then(r => {
     if (cancelled) return;
-
-    if (error) {
-      console.error('Error loading subscriptions:', error);
-      setSubscriptions([]);
-    } else {
-      setSubscriptions(rows ?? []);
-    }
-
-    setSubscriptionLoading(false);
-  };
-
-  loadSubscriptions();
-
-  return () => {
-    cancelled = true;
-  };
-}, [user]);
+    setInsights(r.ok
+      ? { playerId: insightsPlayerId, state: 'ready', data: r.insights, error: null }
+      : { playerId: insightsPlayerId, state: r.premiumRequired ? 'premium_required' : 'error', data: null, error: r.error });
+  });
+  return () => { cancelled = true; };
+}, [insightsPlayerId, premiumForInsights]);
  const league = data.leagues.find(x=>x.id===activeLeague)||data.leagues[0];
 useEffect(() => {
   const selectedLeague = data.leagues.find(l => l.id === activeLeague);
@@ -801,115 +804,17 @@ const renderHome=()=> <div className="page-stack">
     <div className="callout"><div className="callout-icon"><Zap size={20}/></div><div><strong>Every frame tells a story.</strong><p>Track your form, compare head-to-heads, and keep your season moving.</p></div><button onClick={()=>setPage('players')}>Explore players <ArrowRight size={15}/></button></div>
   </div>;
 
-const playerSubscription = subscriptions.find(
-  s => s.subscription_type === 'player'
-) ?? null;
-
-const organiserSubscription = subscriptions.find(
-  s => s.subscription_type === 'organiser'
-) ?? null;
-
-const playerPlanActive = playerSubscription?.status === 'active';
-const organiserPlanActive = organiserSubscription?.status === 'active';
-const renderMembership=()=> <div className="page-stack">
-  <SectionTitle eyebrow="RACKSTATS PLANS" title="Membership" sub="Choose the membership that suits how you play or manage your league."/>
-<div className="table-panel" style={{padding:20}}>
-  <div className="table-heading">
-    <div>
-      <span className="eyebrow">YOUR CURRENT MEMBERSHIPS</span>
-      <h3>Account status</h3>
-    </div>
-  </div>
-
-  <p>
-    Player: <strong>{playerPlanActive ? playerSubscription.plan : 'Player Free'}</strong>
-  </p>
-
-  <p>
-    Organiser: <strong>{organiserPlanActive ? organiserSubscription.plan : 'Organiser Free'}</strong>
-  </p>
-
-  {subscriptionLoading && <p>Loading subscription details...</p>}
-</div>
-
-  <div className="table-panel">
-    <div className="table-heading">
-      <div><span className="eyebrow">PLAYER MEMBERSHIPS</span><h3>For the players</h3></div>
-    </div>
-    <div className="membership-grid">
-      <div className="membership-card">
-        <span className="pill">FREE</span>
-        <h3>Player Free</h3>
-        <div className="membership-price">R0 <small>/ forever</small></div>
-        <p>Everything you need to participate in your league.</p>
-        <ul>
-          <li>Join leagues</li>
-          <li>View fixtures and results</li>
-          <li>Basic player statistics</li>
-          <li>Advertisements may appear</li>
-        </ul>
-      </div>
-      <div className="membership-card featured">
-        <span className="pill">PLAYER PRO</span>
-        <h3>Player Pro</h3>
-        <div className="membership-price">R49 <small>/ month</small></div>
-        <p>Get more from your game with advanced insights.</p>
-        <ul>
-          <li>Everything in Player Free</li>
-          <li>Advanced player statistics</li>
-          <li>Performance insights</li>
-          <li>Ad-free experience</li>
-          <li>Annual option: R499</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-
-  <div className="table-panel">
-    <div className="table-heading">
-      <div><span className="eyebrow">ORGANISER MEMBERSHIPS</span><h3>For league organisers</h3></div>
-    </div>
-    <div className="membership-grid">
-      <div className="membership-card">
-        <span className="pill">FREE</span>
-        <h3>Organiser Free</h3>
-        <div className="membership-price">R0 <small>/ forever</small></div>
-        <p>Get your league up and running.</p>
-        <ul>
-          <li>Basic league management</li>
-          <li>Manage fixtures and results</li>
-          <li>Manage teams and players</li>
-          <li>Advertisements may appear</li>
-        </ul>
-      </div>
-      <div className="membership-card featured">
-        <span className="pill">PRO</span>
-        <h3>Organiser Pro</h3>
-        <div className="membership-price">R149 <small>/ month</small></div>
-        <p>More control and insight for growing leagues.</p>
-        <ul>
-          <li>Everything in Organiser Free</li>
-          <li>Multiple league management</li>
-          <li>Advanced statistics and reports</li>
-          <li>Ad-free experience</li>
-        </ul>
-      </div>
-      <div className="membership-card">
-        <span className="pill">CLUB</span>
-        <h3>Club</h3>
-        <div className="membership-price">R399 <small>/ month</small></div>
-        <p>More tools for established clubs.</p>
-        <ul>
-          <li>Everything in Organiser Pro</li>
-          <li>Multiple administrators</li>
-          <li>Competitions and divisions</li>
-          <li>Data exports</li>
-          <li>Ad-free experience</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-</div>;  
+const playerPlanActive = billing?.status?.entitlements?.player_premium === true;
+// Signature stats come from get_player_insights, which the database only
+// answers for Player Premium members; free members see the upgrade note.
+const renderSignatureStats=p=>{
+  if(!playerPlanActive||insights.state==='premium_required')return <div className="muted-copy">Unlock Signature Stats, including golden breaks, run-outs, break and pot success rates and head-to-head records, with Player Premium. <button className="text-action" onClick={()=>setPage('membership')}>See plans <ArrowRight size={13}/></button></div>;
+  if(insights.playerId!==p.id||insights.state==='loading')return <p className="muted-copy">Loading insights…</p>;
+  if(insights.state==='error')return <p className="muted-copy">{insights.error}</p>;
+  const x=insights.data||{};
+  return <><div className="signature-grid"><Stat label="Golden breaks" value={x.golden_breaks} icon={Crown} accent/><Stat label="Run out BnF" value={x.run_out_bnf} icon={Flame}/><Stat label="Successful breaks" value={x.successful_breaks} icon={Zap} accent sub={x.break_success_pct==null?'No breaks yet':`${x.break_success_pct}% success`}/><Stat label="Dry breaks" value={x.dry_breaks} icon={Activity}/><Stat label="Pots made" value={x.pots_made} icon={Target} accent sub={x.pot_success_pct==null?'No shots yet':`${x.pot_success_pct}% of shots`}/><Stat label="Shots taken" value={x.shots_taken} icon={Gauge}/></div>{(x.head_to_head||[]).length>0&&<div className="history-list insights-h2h">{x.head_to_head.slice(0,5).map(h=><div className="history-row" key={h.opponent}><div><strong>{h.opponent}</strong><small>{h.played} played</small></div><div className="history-score"><b>{h.wins}</b><span>–</span><b>{h.losses}</b></div></div>)}</div>}{(x.recent_1v1||[]).length>0&&<p className="muted-copy">Recent 1v1 form: {x.recent_1v1.join(' ')}</p>}</>;
+};
+const renderMembership=()=> <MembershipPage supabase={supabase} billing={billing} reload={reloadBilling} setToast={setToast} returnState={billingReturn} clearReturn={()=>setBillingReturn(null)}/>;
 const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXTURES & RESULTS" title="Matches" sub="Follow team fixtures and individual 1v1 challenges." action={canManageFixtures(currentRole)?<button className="primary-btn" onClick={()=>setModal({kind:'match'})}><Plus size={16}/> New match</button>:null}/><div className="toolbar"><div className="segmented"><button className={matchMode==='team'?'active':''} onClick={()=>setMatchMode('team')}>Team matches</button><button className={matchMode==='1v1'?'active':''} onClick={()=>setMatchMode('1v1')}>1v1 pool</button></div><div className="segmented"><button className={matchTab==='Upcoming'?'active':''} onClick={()=>setMatchTab('Upcoming')}>Upcoming</button><button className={matchTab==='Results'?'active':''} onClick={()=>setMatchTab('Results')}>Results</button></div></div><div className="match-list">{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').sort((a,b)=>matchTab==='Upcoming'?new Date(a.date)-new Date(b.date):new Date(b.date)-new Date(a.date)).map(m=><MatchCard key={m.id} m={m} type={matchMode==='1v1'?'challenge':'team'}/>)}</div>{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').length===0&&<Empty icon={CalendarDays} title="Nothing on the board" text="Try the other tab, or add a fixture from the admin panel."/>}</div>;
 
   function Empty({icon:Icon,title,text}){return <div className="empty"><div><Icon size={22}/></div><strong>{title}</strong><p>{text}</p></div>}
@@ -917,9 +822,7 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
 
   const renderPlayers=()=> <div className="page-stack"><SectionTitle eyebrow="PLAYER DIRECTORY" title="Players" sub="Player stats, form, and head-to-head records." action={<button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={16}/> Add player</button>}/><div className="searchbar"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search players or teams…"/><span>{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).length} players</span>{archiveToggle}</div><div className="players-grid">{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).map(p=><button className="player-card" key={p.id} onClick={()=>openPlayer(p)}><div className="player-card-top"><PlayerAvatar p={p}/><span className="player-rank">#{p.rank}</span></div><strong>{p.name}</strong>{archivedBadge(p)}<span className="player-team">{teamBy(p.teamId)?.name||'Unassigned'}</span><div className="player-card-stats"><div><b>{p.wins}</b><small>WINS</small></div><div><b>{percent(p.wins,p.played)}%</b><small>WIN RATE</small></div><div><b className={p.framesWon-p.framesLost>=0?'green':'red'}>{p.framesWon-p.framesLost>0?'+':''}{p.framesWon-p.framesLost}</b><small>FRAME DIFF.</small></div></div><div className="player-card-bottom"><FormStrip form={p.form||[]}/><span>View profile <ArrowRight size={13}/></span></div></button>)}</div></div>;
 
-  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><label className="upload-avatar"><PlayerAvatar p={p} size="lg"/><span><ImagePlus size={14}/></span><input type="file" accept="image/*" onChange={e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{update('players',p.id,{avatar:reader.result});setSelectedPlayer({...p,avatar:reader.result});setToast('Profile photo updated')};reader.readAsDataURL(file)}}/></label><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1>{archivedBadge(p)}<p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{playerPlanActive ?<div className="signature-grid"><Stat label="Golden breaks" value={p.goldenBreaks} icon={Crown} accent/><Stat label="Run out BnF" value={p.runOutBnF} icon={Flame}/><Stat label="Successful breaks" value={p.successfulBreaks} icon={Zap} accent sub={`${percent(p.successfulBreaks,p.successfulBreaks+p.dryBreaks)}% success`}/><Stat label="Dry breaks" value={p.dryBreaks} icon={Activity}/><Stat label="Pots made" value={p.potsMade} icon={Target} accent sub={`${percent(p.potsMade,p.shotsTaken)}% of shots`}/><Stat label="Shots taken" value={p.shotsTaken} icon={Gauge}/></div> : <div className="muted-copy">
-  Unlock Signature Stats, including golden breaks, run-outs and detailed performance insights with Player Pro.
-</div>}</section><section className="panel"><SectionTitle eyebrow="HEAD TO HEAD" title="1v1 challenges" sub="Individual match history."/><div className="history-list">{hist.length?hist.map(c=>{const isA=c.playerAId===p.id;const won=c.status==='Finished'&&(isA?c.scoreA>c.scoreB:c.scoreB>c.scoreA);const opponent=playerBy(isA?c.playerBId:c.playerAId);return <div className="history-row" key={c.id}><div><strong>{opponent?.name||'Opponent'}</strong><small>{fmtDate(c.date)} · {c.raceTo?`Race to ${c.raceTo}`:'Race to not set'}</small></div><div className="history-score"><b>{isA?c.scoreA:c.scoreB}</b><span>–</span><b>{isA?c.scoreB:c.scoreA}</b></div><span className={cx('result-tag',c.status!=='Finished'?'tag-upcoming':won?'tag-win':'tag-loss')}>{c.status==='Finished'?(won?'WIN':'LOSS'):c.status}</span></div>}) : <p className="muted-copy">No 1v1 challenges recorded yet.</p>}</div></section></div><section className="panel"><SectionTitle eyebrow="MATCH HISTORY" title="Recent team fixtures"/><div className="match-list">{teamHist.slice(0,3).map(m=><MatchCard key={m.id} m={m} compact/>)}</div>{!teamHist.length&&<p className="muted-copy">No team match history found.</p>}</section></div>};
+  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><label className="upload-avatar"><PlayerAvatar p={p} size="lg"/><span><ImagePlus size={14}/></span><input type="file" accept="image/*" onChange={e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{update('players',p.id,{avatar:reader.result});setSelectedPlayer({...p,avatar:reader.result});setToast('Profile photo updated')};reader.readAsDataURL(file)}}/></label><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1>{archivedBadge(p)}<p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{renderSignatureStats(p)}</section><section className="panel"><SectionTitle eyebrow="HEAD TO HEAD" title="1v1 challenges" sub="Individual match history."/><div className="history-list">{hist.length?hist.map(c=>{const isA=c.playerAId===p.id;const won=c.status==='Finished'&&(isA?c.scoreA>c.scoreB:c.scoreB>c.scoreA);const opponent=playerBy(isA?c.playerBId:c.playerAId);return <div className="history-row" key={c.id}><div><strong>{opponent?.name||'Opponent'}</strong><small>{fmtDate(c.date)} · {c.raceTo?`Race to ${c.raceTo}`:'Race to not set'}</small></div><div className="history-score"><b>{isA?c.scoreA:c.scoreB}</b><span>–</span><b>{isA?c.scoreB:c.scoreA}</b></div><span className={cx('result-tag',c.status!=='Finished'?'tag-upcoming':won?'tag-win':'tag-loss')}>{c.status==='Finished'?(won?'WIN':'LOSS'):c.status}</span></div>}) : <p className="muted-copy">No 1v1 challenges recorded yet.</p>}</div></section></div><section className="panel"><SectionTitle eyebrow="MATCH HISTORY" title="Recent team fixtures"/><div className="match-list">{teamHist.slice(0,3).map(m=><MatchCard key={m.id} m={m} compact/>)}</div>{!teamHist.length&&<p className="muted-copy">No team match history found.</p>}</section></div>};
 
   const renderNight=()=>{const venueMatches=[...data.matches.filter(m=>m.venueId===venueFilter),...data.challenges.filter(m=>m.venueId===venueFilter)].sort((a,b)=>(a.table||99)-(b.table||99)||(a.queue||99)-(b.queue||99));const tables=venueBy(venueFilter)?.tables||0;return <div className="page-stack"><SectionTitle eyebrow="LIVE VENUE VIEW" title="Match night" sub="See what's playing and what's coming up on every table." action={<select className="select" value={venueFilter} onChange={e=>setVenueFilter(e.target.value)}>{data.venues.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select>}/><div className="night-banner"><div className="night-pulse"/><div><span className="eyebrow">MATCH NIGHT</span><h2>{venueBy(venueFilter)?.name||'Select venue'}</h2><p>{tables} tables · {venueMatches.filter(m=>m.status==='In Progress').length} matches in progress</p></div><div className="night-date">{new Date().toLocaleDateString('en-ZA',{weekday:'short',day:'numeric',month:'short'})}</div></div><div className="table-grid">{Array.from({length:tables},(_,i)=>i+1).map(n=>{const rows=venueMatches.filter(m=>m.table===n);const now=rows.find(m=>m.status==='In Progress');const next=rows.filter(m=>m.status==='Upcoming').sort((a,b)=>(a.queue||99)-(b.queue||99))[0];return <div className="pool-table-card" key={n}><div className="pool-table-head"><div className="table-number">T{String(n).padStart(2,'0')}</div><div><strong>Table {n}</strong><small>{now?'Currently playing':next?'Next match queued':'Table available'}</small></div><span className={cx('table-state',now?'state-live':next?'state-next':'state-free')}>{now?'LIVE':next?'QUEUED':'FREE'}</span></div>{now?<div className="playing-match"><div className="playing-label"><span className="status-dot live"/>NOW PLAYING</div><strong>{now.playerAId?`${playerBy(now.playerAId)?.name} vs ${playerBy(now.playerBId)?.name}`:`${teamBy(now.homeId)?.name} vs ${teamBy(now.awayId)?.name}`}</strong><div className="playing-score">{now.homeScore??now.scoreA??0}<span>:</span>{now.awayScore??now.scoreB??0}</div><div className="playing-actions"><button onClick={()=>openMatch(now,now.playerAId?'challenge':'team')}>Score details <ArrowRight size={13}/></button></div></div>:<div className="table-empty"><div className="empty-ball"><Table2 size={19}/></div><span>No match in progress</span></div>}{next&&<div className="up-next"><span>UP NEXT</span><strong>{next.playerAId?`${playerBy(next.playerAId)?.name} vs ${playerBy(next.playerBId)?.name}`:`${teamBy(next.homeId)?.name} vs ${teamBy(next.awayId)?.name}`}</strong><small>{fmtTime(next.date)} · Queue #{next.queue||1}</small>{canManageFixtures(currentRole)&&!hasOpenResult(next,next.playerAId?'challenge':'team')&&<button onClick={()=>startMatch(next,next.playerAId?'challenge':'team')}><Play size={12} fill="currentColor"/> Start match</button>}</div>}</div>})}</div><div className="callout"><div className="callout-icon"><ListOrdered size={20}/></div><div><strong>Queue controls</strong><p>Starting a match marks it as in progress. Results are submitted from the match details and approved by an organiser.</p></div><button onClick={()=>{setPage('admin');setAdminTab('Matches')}}>Manage queues <ArrowRight size={15}/></button></div></div>};
 
