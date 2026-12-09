@@ -193,7 +193,7 @@ describe('0014 migration and rollback', () => {
   });
 
   test('the Live order gives the same privileges and function as the Staging order', async () => {
-    const live = await buildDb({ migrations: LIVE_SEQUENCE });
+    const live = await buildDb({ migrations: [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014] });
     const staging = await buildDb({ migrations: [...STAGING, MIGRATION_0014] });
     assert.deepEqual(await privilegeSnapshot(staging), await privilegeSnapshot(live));
     assert.equal(await fnSrc(staging), await fnSrc(live));

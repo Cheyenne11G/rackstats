@@ -8,12 +8,12 @@ export const PLAN_COPY = {
   player_free: {
     label: 'Player Free',
     blurb: 'Everything you need to play in your league.',
-    features: ['Join leagues', 'Fixtures, results and standings', 'Submit, confirm and dispute results', 'Your player statistics']
+    features: ['Join leagues', 'Fixtures, results and standings', 'Submit, confirm and dispute results', 'Your player statistics and recent form']
   },
   player_pro: {
     label: 'Player Premium',
     blurb: 'Get more from your game with advanced insights.',
-    features: ['Everything in Player Free', 'Signature stats: breaks, run-outs, pots', 'Break and pot success rates', 'Head-to-head records and recent form']
+    features: ['Everything in Player Free', 'Signature stats: breaks, run-outs, pots', 'Break and pot success rates', 'Head-to-head records', 'Advanced trends: monthly win rate and streaks']
   },
   organiser_free: {
     label: 'Organiser Free',

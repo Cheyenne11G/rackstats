@@ -34,6 +34,7 @@ Check: the old app (5746dea) still signs in and lists leagues, players and fixtu
 9. `0012_subscriptions_billing.sql`
 10. `0013_audit_log_sequence_privileges.sql`: changes nothing on Live, because in this order the audit-log sequence never received API-role grants. Its self-check confirms that no API role holds privileges on any sequence.
 11. `0014_billing_grace_from_period_end.sql`: fixes the grace period after a failed payment, so it runs from the period end and a late failure notice cannot restore an expired plan. Replaces one function; no table, price or privilege changes.
+12. `0015_my_game_and_organiser_hub.sql`: adds the My Game and Organiser Hub read functions and "Add me as a player". Adds four functions only (signed-in users); no table, policy or price changes.
 
 About step 9:
 - It may run any time after 0003, but it is recommended here.
@@ -51,7 +52,7 @@ select count(*) from public.subscriptions;                                      
 In the old app, editing a player's stats is now refused (expected), so keep the gap until Phase C short.
 
 ## Phase C — deploy the new frontend 🔒 (GitHub + Vercel)
-12. Fast-forward `main` to the verified feature-branch commit and push. Vercel then deploys Production.
+13. Fast-forward `main` to the verified feature-branch commit and push. Vercel then deploys Production.
 
 Checks on https://rackstats.vercel.app:
 - Sign in, then confirm leagues, players and fixtures load.
@@ -60,8 +61,9 @@ Checks on https://rackstats.vercel.app:
 - **Subscribe** shows "Payments are not available yet". This is expected: Production has no billing variables yet.
 
 ## Phase D — player privacy 🔒 (Live SQL)
-13. `0010_players_column_privacy.sql`
-14. `0011_players_archive_visibility.sql` (**immediately** after 0010)
+14. `0010_players_column_privacy.sql`
+15. `0011_players_archive_visibility.sql` (**immediately** after 0010)
+16. `0016_account_avatars.sql` (profile pictures), **only after the Staging picture checks in E0 have passed**. It refuses to run before 0010. Until it is applied, the app shows initials and hides the picture controls.
 
 Checks:
 - Players load.
@@ -69,6 +71,21 @@ Checks:
 - The browser network tab shows no `email` in player responses.
 
 Ask everyone to reload the app.
+
+## Phase E0 — My Game, Organiser Hub and profile pictures on Staging (before Live)
+1. On **Staging**, apply `0015_my_game_and_organiser_hub.sql`, then `0016_account_avatars.sql`, one run per file. Redeploy the Preview.
+2. Check (read-only): `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'avatars';` → private, 2097152, JPEG/PNG/WebP. `select policyname, cmd, roles from pg_policies where schemaname = 'storage' and tablename = 'objects';` → exactly the three "RackStats avatars:" policies (SELECT, INSERT, DELETE), plus any policies you already had.
+3. With the Staging test users on the Preview:
+   - [ ] Player A: My Game shows only Player A's profile, fixtures and results; Signature Stats, head-to-head and trends are locked without Player Premium.
+   - [ ] Owner (no player profile): sees the Organiser Hub but no My Game. "Add me as a player" in League A creates the profile; My Game then appears. Trying the name "Test Player 01" warns about a possible duplicate.
+   - [ ] Organiser (plays and organises): sees My Game and the Organiser Hub together.
+   - [ ] Outsider: sees only League B in the Hub; nothing from League A.
+   - [ ] Player A adds a picture (JPEG, PNG, WebP; a large phone photo is resized). Player B and the organiser see it on Player A's profile; the outsider does not.
+   - [ ] **Privacy (storage policies):** in the Staging SQL editor run the whole of `supabase/checks/avatar_privacy_check.sql`. It is read-only and ends with an error on purpose; the message is the report. Player A's picture must be visible to organiser, owner, player.a and player.b, and hidden from anon and outsider.
+   - [ ] **Privacy (signed links):** in Player A's browser, open the picture in a new tab and copy its address. It must stop opening after one hour.
+   - [ ] Change picture: the old one disappears for others. Remove picture: initials everywhere.
+   - [ ] Storage → avatars in the dashboard: after removing, no leftover objects (or only the current one).
+4. **Do not apply 0016 on Live unless every check above passes.** If one fails, report it; 0016 can be rolled back with `0016_down.sql` once the bucket is empty.
 
 ## Phase E — payments 🔒 (Staging first, then Live)
 
@@ -123,6 +140,7 @@ Ask everyone to reload the app.
   - `0002_down` and `0004_down` refuse once results or archived players exist.
   - `0011_down` must run before `0010_down`.
   - `0014_down` must run before `0012_down`. It restores 0012's function exactly, which re-introduces the late-failure grace bug, and does not change any rows.
+  - `0016_down` refuses while any picture exists (delete them in Storage first; the empty private bucket is left in place). `0015_down` drops its four functions; profiles created with "Add me as a player" stay.
   - `0013_down` is for Staging only. On Live it would *add* privileges Live never had.
 - **Frontend:**
   - Vercel Instant Rollback to 5746dea is safe **only before 0010**.

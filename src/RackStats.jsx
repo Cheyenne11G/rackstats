@@ -16,6 +16,10 @@ import { buildResultSubmission, submitMatchResult, submissionAvailability, teamR
 import { approveResult, overrideApproveResult, rejectResult, reviewActions, reviewReasonError, REVIEW_PARTICIPANT_NOTE } from './resultReview.js';
 import { mapPlayerRow, createPlayerLoader, isArchived, activePlayers, visiblePlayers, archivedPlayerIds, playerOptions } from './players.js';
 import MembershipPage from './MembershipPage.jsx';
+import MyGamePage from './MyGamePage.jsx';
+import OrganiserHub from './OrganiserHub.jsx';
+import { loadMyGame, loadHubSummary, sidebarGroups, organisesAnyLeague } from './myGame.js';
+import { createAvatarUrlCache, loadMyAvatar, storedAvatarName } from './avatars.js';
 import { loadBilling, loadInsights, takeBillingReturn } from './billing.js';
 import { OPENING_STAT_KEYS, fetchOpeningStats, setOpeningStats, archivePlayer, restorePlayer, openingStatsReasonError, archiveReasonError, restoreReasonError } from './playerAdmin.js';
 
@@ -114,15 +118,20 @@ const toUiLeagues = leagues => (leagues ?? []).map(league => ({
   role: league.role
 }));
 
+// Sidebar items, shown in groups by sidebarGroups (src/myGame.js):
+// MY GAME · LEAGUE · ORGANISER HUB · ACCOUNT.
 const NAV = [
+  {id:'my-game',label:'My Game',icon:UserRound},
+  {id:'hub',label:'Hub overview',icon:ShieldCheck},
   {id:'home',label:'Overview',icon:LayoutDashboard},
   {id:'matches',label:'Matches',icon:CalendarDays},
   {id:'table',label:'League table',icon:Trophy},
   {id:'players',label:'Players',icon:Users},
   {id:'night',label:'Match night',icon:Table2},
   {id:'membership',label:'Membership',icon:Award},
-  {id:'admin',label:'Admin',icon:Settings}
+  {id:'admin',label:'Manage league',icon:Settings}
 ];
+const NAV_BY_ID = Object.fromEntries(NAV.map(n=>[n.id,n]));
 const fmtDate = d => new Date(d).toLocaleDateString('en-ZA',{day:'2-digit',month:'short'});
 const fmtTime = d => new Date(d).toLocaleTimeString('en-ZA',{hour:'2-digit',minute:'2-digit',hour12:false});
 const fmtFull = d => new Date(d).toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hour12:false});
@@ -269,6 +278,17 @@ const [billingReturn, setBillingReturn] = useState(() => (typeof window === 'und
 const billingRequestRef = useRef(0);
 // Player Premium insights for the open profile (server-enforced RPC).
 const [insights, setInsights] = useState({ playerId: null, state: 'idle', data: null, error: null });
+// My Game / Organiser Hub (src/myGame.js) and the account's profile picture
+// (src/avatars.js). All scoped to the signed-in account by the database.
+const [myGame, setMyGame] = useState({ status: 'idle', profiles: [], fixtures: [], error: null });
+const [hub, setHub] = useState({ status: 'idle', leagues: [], error: null });
+const [myAvatar, setMyAvatar] = useState({ status: 'idle', value: null });
+const [avatarVersion, setAvatarVersion] = useState(0);
+const [pendingFixture, setPendingFixture] = useState(null);
+const myGameRequestRef = useRef(0);
+const hubRequestRef = useRef(0);
+const avatarUrlsRef = useRef(null);
+if (!avatarUrlsRef.current) avatarUrlsRef.current = createAvatarUrlCache(supabase);
 const [currentRole, setCurrentRole] = useState(null);
 const [leagueMembers, setLeagueMembers] = useState([]);
 const [dataLoading, setDataLoading] = useState(false);
@@ -385,6 +405,76 @@ useEffect(() => {
   reloadBilling();
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [user?.id]);
+const reloadMyGame = async () => {
+  const id = ++myGameRequestRef.current;
+  if (!user) { setMyGame({ status: 'idle', profiles: [], fixtures: [], error: null }); return; }
+  setMyGame(g => (g.status === 'ready' ? g : { ...g, status: 'loading' }));
+  const r = await loadMyGame(supabase);
+  if (id !== myGameRequestRef.current) return;
+  setMyGame(r.status === 'ready' ? { ...r, error: null } : { status: r.status, profiles: [], fixtures: [], error: r.error });
+};
+const reloadHub = async () => {
+  const id = ++hubRequestRef.current;
+  if (!user) { setHub({ status: 'idle', leagues: [], error: null }); return; }
+  setHub(h => (h.status === 'ready' ? h : { ...h, status: 'loading' }));
+  const r = await loadHubSummary(supabase);
+  if (id !== hubRequestRef.current) return;
+  setHub(r.status === 'ready' ? { ...r, error: null } : { status: r.status, leagues: [], error: r.error });
+};
+const reloadMyAvatar = async () => {
+  if (!user) { setMyAvatar({ status: 'idle', value: null }); return; }
+  const r = await loadMyAvatar(supabase);
+  setMyAvatar(r.status === 'ready' ? { status: 'ready', value: r.avatar } : { status: r.status, value: null });
+};
+useEffect(() => {
+  avatarUrlsRef.current.clear();
+  setMyGame({ status: 'idle', profiles: [], fixtures: [], error: null });
+  setHub({ status: 'idle', leagues: [], error: null });
+  setMyAvatar({ status: 'idle', value: null });
+  if (!user?.id) return;
+  reloadMyGame();
+  reloadMyAvatar();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [user?.id]);
+// The Hub depends on the account's leagues; My Game and the Hub refresh when opened.
+useEffect(() => {
+  if (user?.id && organisesAnyLeague(data.leagues)) reloadHub();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [user?.id, data.leagues]);
+useEffect(() => {
+  if (page === 'my-game') reloadMyGame();
+  if (page === 'hub') reloadHub();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [page]);
+// Signed URLs for every stored picture on screen (the storage policy decides
+// which ones this account may see; others keep their initials).
+useEffect(() => {
+  const names = [...data.players.map(p => storedAvatarName(p.avatar)), storedAvatarName(myAvatar.value)].filter(Boolean);
+  if (!names.length) return undefined;
+  let cancelled = false;
+  avatarUrlsRef.current.resolve(names).then(changed => { if (changed && !cancelled) setAvatarVersion(v => v + 1); });
+  return () => { cancelled = true; };
+}, [data.players, myAvatar.value]);
+const avatarUrl = name => avatarUrlsRef.current.get(name);
+// Opening a My Game fixture: switch to its league if needed, then open it.
+useEffect(() => {
+  if (!pendingFixture || leagueLoading || activeLeague !== pendingFixture.leagueId) return;
+  const list = pendingFixture.type === 'challenge' ? data.challenges : data.matches;
+  const m = list.find(x => x.id === pendingFixture.id);
+  setPendingFixture(null);
+  if (m) { setSelectedMatch({ ...m, _type: pendingFixture.type }); setDetailReturn(null); setPage('match-detail'); }
+  else setToast('That fixture could not be opened.');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [pendingFixture, leagueLoading, activeLeague, data.matches, data.challenges]);
+const openMyFixture = f => {
+  setPendingFixture({ leagueId: f.leagueId, type: f.type, id: f.id });
+  if (f.leagueId !== activeLeague || leagueError) switchLeague(f.leagueId, { nextPage: 'my-game' });
+};
+const manageLeague = async (leagueId, tab) => {
+  setAdminTab(tab);
+  await switchLeague(leagueId, { nextPage: 'admin' });
+  setAdminTab(tab);
+};
 // Returning from PayFast opens the Membership page (the plan itself only
 // changes once PayFast's verified notification has been processed).
 useEffect(() => {
@@ -760,7 +850,9 @@ const switchLeague = async (leagueId, { nextPage = 'home', successToast = '' } =
   }
 
   function SectionTitle({eyebrow,title,sub,action}){return <div className="section-title"><div>{eyebrow&&<div className="eyebrow">{eyebrow}</div>}<h2>{title}</h2>{sub&&<p>{sub}</p>}</div>{action}</div>}
-  function PlayerAvatar({p,size='md'}){return <div className={cx('avatar',size==='lg'&&'avatar-lg')} style={p?.avatar?{backgroundImage:`url(${p.avatar})`}:{}}>{!p?.avatar&&(p?.name||'?').split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</div>}
+  // Pictures come only from the private avatars bucket, through signed URLs
+  // the storage policy allows for this account; otherwise initials.
+  function PlayerAvatar({p,size='md'}){const stored=storedAvatarName(p?.avatar);const url=stored&&avatarVersion>=0?avatarUrl(stored):null;return <div className={cx('avatar',size==='lg'&&'avatar-lg')} style={url?{backgroundImage:`url(${JSON.stringify(url)})`}:{}}>{!url&&(p?.name||'?').split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</div>}
   function FormStrip({form=[]}){return <div className="form-strip">{form.map((f,i)=><span key={i} className={f==='W'?'form-win':'form-loss'}>{f}</span>)}</div>}
   function Stat({label,value,icon:Icon,accent,sub}){return <div className="stat-card"><div className="stat-top"><span>{label}</span>{Icon&&<Icon size={16}/>}</div><strong className={accent?'green':''}>{value}</strong>{sub&&<small>{sub}</small>}</div>}
 
@@ -814,6 +906,8 @@ const renderSignatureStats=p=>{
   const x=insights.data||{};
   return <><div className="signature-grid"><Stat label="Golden breaks" value={x.golden_breaks} icon={Crown} accent/><Stat label="Run out BnF" value={x.run_out_bnf} icon={Flame}/><Stat label="Successful breaks" value={x.successful_breaks} icon={Zap} accent sub={x.break_success_pct==null?'No breaks yet':`${x.break_success_pct}% success`}/><Stat label="Dry breaks" value={x.dry_breaks} icon={Activity}/><Stat label="Pots made" value={x.pots_made} icon={Target} accent sub={x.pot_success_pct==null?'No shots yet':`${x.pot_success_pct}% of shots`}/><Stat label="Shots taken" value={x.shots_taken} icon={Gauge}/></div>{(x.head_to_head||[]).length>0&&<div className="history-list insights-h2h">{x.head_to_head.slice(0,5).map(h=><div className="history-row" key={h.opponent}><div><strong>{h.opponent}</strong><small>{h.played} played</small></div><div className="history-score"><b>{h.wins}</b><span>–</span><b>{h.losses}</b></div></div>)}</div>}{(x.recent_1v1||[]).length>0&&<p className="muted-copy">Recent 1v1 form: {x.recent_1v1.join(' ')}</p>}</>;
 };
+const renderMyGame=()=> <MyGamePage supabase={supabase} myGame={myGame} reload={reloadMyGame} billing={billing} avatar={myAvatar} avatarUrl={avatarUrl} onAvatarChanged={async()=>{await reloadMyAvatar();await reloadMyGame();if(activeLeague)await refreshLeagueQuietly(activeLeague,leagueRequestRef.current)}} onOpenFixture={openMyFixture} onSeePlans={()=>setPage('membership')} setToast={setToast} displayName={user?.user_metadata?.full_name}/>;
+const renderHub=()=> <OrganiserHub supabase={supabase} hub={hub} reload={reloadHub} billing={billing} user={user} onManage={manageLeague} onCreateLeague={()=>{setLeagueSetupMode('create');setPage('league-setup')}} onMembership={()=>setPage('membership')} onAddedAsPlayer={async id=>{await Promise.all([reloadHub(),reloadMyGame()]);if(id===activeLeague)await refreshLeagueQuietly(activeLeague,leagueRequestRef.current)}} setToast={setToast}/>;
 const renderMembership=()=> <MembershipPage supabase={supabase} billing={billing} reload={reloadBilling} setToast={setToast} returnState={billingReturn} clearReturn={()=>setBillingReturn(null)}/>;
 const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXTURES & RESULTS" title="Matches" sub="Follow team fixtures and individual 1v1 challenges." action={canManageFixtures(currentRole)?<button className="primary-btn" onClick={()=>setModal({kind:'match'})}><Plus size={16}/> New match</button>:null}/><div className="toolbar"><div className="segmented"><button className={matchMode==='team'?'active':''} onClick={()=>setMatchMode('team')}>Team matches</button><button className={matchMode==='1v1'?'active':''} onClick={()=>setMatchMode('1v1')}>1v1 pool</button></div><div className="segmented"><button className={matchTab==='Upcoming'?'active':''} onClick={()=>setMatchTab('Upcoming')}>Upcoming</button><button className={matchTab==='Results'?'active':''} onClick={()=>setMatchTab('Results')}>Results</button></div></div><div className="match-list">{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').sort((a,b)=>matchTab==='Upcoming'?new Date(a.date)-new Date(b.date):new Date(b.date)-new Date(a.date)).map(m=><MatchCard key={m.id} m={m} type={matchMode==='1v1'?'challenge':'team'}/>)}</div>{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').length===0&&<Empty icon={CalendarDays} title="Nothing on the board" text="Try the other tab, or add a fixture from the admin panel."/>}</div>;
 
@@ -822,7 +916,7 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
 
   const renderPlayers=()=> <div className="page-stack"><SectionTitle eyebrow="PLAYER DIRECTORY" title="Players" sub="Player stats, form, and head-to-head records." action={<button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={16}/> Add player</button>}/><div className="searchbar"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search players or teams…"/><span>{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).length} players</span>{archiveToggle}</div><div className="players-grid">{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).map(p=><button className="player-card" key={p.id} onClick={()=>openPlayer(p)}><div className="player-card-top"><PlayerAvatar p={p}/><span className="player-rank">#{p.rank}</span></div><strong>{p.name}</strong>{archivedBadge(p)}<span className="player-team">{teamBy(p.teamId)?.name||'Unassigned'}</span><div className="player-card-stats"><div><b>{p.wins}</b><small>WINS</small></div><div><b>{percent(p.wins,p.played)}%</b><small>WIN RATE</small></div><div><b className={p.framesWon-p.framesLost>=0?'green':'red'}>{p.framesWon-p.framesLost>0?'+':''}{p.framesWon-p.framesLost}</b><small>FRAME DIFF.</small></div></div><div className="player-card-bottom"><FormStrip form={p.form||[]}/><span>View profile <ArrowRight size={13}/></span></div></button>)}</div></div>;
 
-  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><label className="upload-avatar"><PlayerAvatar p={p} size="lg"/><span><ImagePlus size={14}/></span><input type="file" accept="image/*" onChange={e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{update('players',p.id,{avatar:reader.result});setSelectedPlayer({...p,avatar:reader.result});setToast('Profile photo updated')};reader.readAsDataURL(file)}}/></label><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1>{archivedBadge(p)}<p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{renderSignatureStats(p)}</section><section className="panel"><SectionTitle eyebrow="HEAD TO HEAD" title="1v1 challenges" sub="Individual match history."/><div className="history-list">{hist.length?hist.map(c=>{const isA=c.playerAId===p.id;const won=c.status==='Finished'&&(isA?c.scoreA>c.scoreB:c.scoreB>c.scoreA);const opponent=playerBy(isA?c.playerBId:c.playerAId);return <div className="history-row" key={c.id}><div><strong>{opponent?.name||'Opponent'}</strong><small>{fmtDate(c.date)} · {c.raceTo?`Race to ${c.raceTo}`:'Race to not set'}</small></div><div className="history-score"><b>{isA?c.scoreA:c.scoreB}</b><span>–</span><b>{isA?c.scoreB:c.scoreA}</b></div><span className={cx('result-tag',c.status!=='Finished'?'tag-upcoming':won?'tag-win':'tag-loss')}>{c.status==='Finished'?(won?'WIN':'LOSS'):c.status}</span></div>}) : <p className="muted-copy">No 1v1 challenges recorded yet.</p>}</div></section></div><section className="panel"><SectionTitle eyebrow="MATCH HISTORY" title="Recent team fixtures"/><div className="match-list">{teamHist.slice(0,3).map(m=><MatchCard key={m.id} m={m} compact/>)}</div>{!teamHist.length&&<p className="muted-copy">No team match history found.</p>}</section></div>};
+  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><PlayerAvatar p={p} size="lg"/><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1>{archivedBadge(p)}<p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{renderSignatureStats(p)}</section><section className="panel"><SectionTitle eyebrow="HEAD TO HEAD" title="1v1 challenges" sub="Individual match history."/><div className="history-list">{hist.length?hist.map(c=>{const isA=c.playerAId===p.id;const won=c.status==='Finished'&&(isA?c.scoreA>c.scoreB:c.scoreB>c.scoreA);const opponent=playerBy(isA?c.playerBId:c.playerAId);return <div className="history-row" key={c.id}><div><strong>{opponent?.name||'Opponent'}</strong><small>{fmtDate(c.date)} · {c.raceTo?`Race to ${c.raceTo}`:'Race to not set'}</small></div><div className="history-score"><b>{isA?c.scoreA:c.scoreB}</b><span>–</span><b>{isA?c.scoreB:c.scoreA}</b></div><span className={cx('result-tag',c.status!=='Finished'?'tag-upcoming':won?'tag-win':'tag-loss')}>{c.status==='Finished'?(won?'WIN':'LOSS'):c.status}</span></div>}) : <p className="muted-copy">No 1v1 challenges recorded yet.</p>}</div></section></div><section className="panel"><SectionTitle eyebrow="MATCH HISTORY" title="Recent team fixtures"/><div className="match-list">{teamHist.slice(0,3).map(m=><MatchCard key={m.id} m={m} compact/>)}</div>{!teamHist.length&&<p className="muted-copy">No team match history found.</p>}</section></div>};
 
   const renderNight=()=>{const venueMatches=[...data.matches.filter(m=>m.venueId===venueFilter),...data.challenges.filter(m=>m.venueId===venueFilter)].sort((a,b)=>(a.table||99)-(b.table||99)||(a.queue||99)-(b.queue||99));const tables=venueBy(venueFilter)?.tables||0;return <div className="page-stack"><SectionTitle eyebrow="LIVE VENUE VIEW" title="Match night" sub="See what's playing and what's coming up on every table." action={<select className="select" value={venueFilter} onChange={e=>setVenueFilter(e.target.value)}>{data.venues.map(v=><option value={v.id} key={v.id}>{v.name}</option>)}</select>}/><div className="night-banner"><div className="night-pulse"/><div><span className="eyebrow">MATCH NIGHT</span><h2>{venueBy(venueFilter)?.name||'Select venue'}</h2><p>{tables} tables · {venueMatches.filter(m=>m.status==='In Progress').length} matches in progress</p></div><div className="night-date">{new Date().toLocaleDateString('en-ZA',{weekday:'short',day:'numeric',month:'short'})}</div></div><div className="table-grid">{Array.from({length:tables},(_,i)=>i+1).map(n=>{const rows=venueMatches.filter(m=>m.table===n);const now=rows.find(m=>m.status==='In Progress');const next=rows.filter(m=>m.status==='Upcoming').sort((a,b)=>(a.queue||99)-(b.queue||99))[0];return <div className="pool-table-card" key={n}><div className="pool-table-head"><div className="table-number">T{String(n).padStart(2,'0')}</div><div><strong>Table {n}</strong><small>{now?'Currently playing':next?'Next match queued':'Table available'}</small></div><span className={cx('table-state',now?'state-live':next?'state-next':'state-free')}>{now?'LIVE':next?'QUEUED':'FREE'}</span></div>{now?<div className="playing-match"><div className="playing-label"><span className="status-dot live"/>NOW PLAYING</div><strong>{now.playerAId?`${playerBy(now.playerAId)?.name} vs ${playerBy(now.playerBId)?.name}`:`${teamBy(now.homeId)?.name} vs ${teamBy(now.awayId)?.name}`}</strong><div className="playing-score">{now.homeScore??now.scoreA??0}<span>:</span>{now.awayScore??now.scoreB??0}</div><div className="playing-actions"><button onClick={()=>openMatch(now,now.playerAId?'challenge':'team')}>Score details <ArrowRight size={13}/></button></div></div>:<div className="table-empty"><div className="empty-ball"><Table2 size={19}/></div><span>No match in progress</span></div>}{next&&<div className="up-next"><span>UP NEXT</span><strong>{next.playerAId?`${playerBy(next.playerAId)?.name} vs ${playerBy(next.playerBId)?.name}`:`${teamBy(next.homeId)?.name} vs ${teamBy(next.awayId)?.name}`}</strong><small>{fmtTime(next.date)} · Queue #{next.queue||1}</small>{canManageFixtures(currentRole)&&!hasOpenResult(next,next.playerAId?'challenge':'team')&&<button onClick={()=>startMatch(next,next.playerAId?'challenge':'team')}><Play size={12} fill="currentColor"/> Start match</button>}</div>}</div>})}</div><div className="callout"><div className="callout-icon"><ListOrdered size={20}/></div><div><strong>Queue controls</strong><p>Starting a match marks it as in progress. Results are submitted from the match details and approved by an organiser.</p></div><button onClick={()=>{setPage('admin');setAdminTab('Matches')}}>Manage queues <ArrowRight size={15}/></button></div></div>};
 
@@ -1648,16 +1742,18 @@ if(['match','challenge'].includes(baseKind)){
       :<button type="submit" className="primary-btn"><Check size={15}/> Save changes</button>}</div></form></Modal>;
   };
 
-  return <div className="app-shell"><aside className={cx('sidebar',mobileMenu&&'sidebar-open')}><div className="brand"><div className="brand-icon"><div className="brand-eight">8</div></div><div><strong>RACK<span>STATS</span></strong><small>POOL, TRACKED.</small></div><button className="mobile-close icon-btn" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div><div className="league-select-wrap"><span className="nav-caption">ACTIVE LEAGUE</span><div className="league-select"><span className="league-icon"><Trophy size={15}/></span><select value={activeLeague} onChange={e=>setLeague(e.target.value)}>{data.leagues.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><ChevronDown size={14}/></div><button className="secondary-btn" style={{width:'100%',marginTop:8}} onClick={()=>{setLeagueSetupMode('join');setPage('league-setup')}}>+ Join another league</button></div><div className="nav-caption nav-heading">MENU</div><nav className="side-nav">{NAV.filter(n => n.id !== 'admin' || currentRole === 'owner' || currentRole === 'organiser').map(n=><button key={n.id} className={cx('nav-item',page===n.id||(page==='player'&&n.id==='players')||(page==='match-detail'&&n.id==='matches')?'active':'')} onClick={()=>{setPage(n.id);setMobileMenu(false)}}><n.icon size={18}/><span>{n.label}</span>{n.id==='night'&&<span className="nav-live"/>}</button>)}</nav><div className="sidebar-bottom"><div className="season-card"><div className="season-icon"><Award size={17}/></div><div><strong>{league?.season||'2026 Season'}</strong><small>Season in progress</small></div><span className="green-indicator"/></div><button className="user-mini" onClick={()=>setPage('profile')}><div className="admin-avatar">RS</div><div><strong>League Admin</strong><small>Administrator</small></div><Settings size={15}/></button></div></aside>
+  return <div className="app-shell"><aside className={cx('sidebar',mobileMenu&&'sidebar-open')}><div className="brand"><div className="brand-icon"><div className="brand-eight">8</div></div><div><strong>RACK<span>STATS</span></strong><small>POOL, TRACKED.</small></div><button className="mobile-close icon-btn" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div><div className="league-select-wrap"><span className="nav-caption">ACTIVE LEAGUE</span><div className="league-select"><span className="league-icon"><Trophy size={15}/></span><select value={activeLeague} onChange={e=>setLeague(e.target.value)}>{data.leagues.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><ChevronDown size={14}/></div><button className="secondary-btn" style={{width:'100%',marginTop:8}} onClick={()=>{setLeagueSetupMode('join');setPage('league-setup')}}>+ Join another league</button></div>{sidebarGroups({hasPlayerProfile:myGame.profiles.length>0,organisesLeague:organisesAnyLeague(data.leagues),activeLeagueRole:currentRole,hasLeagues:data.leagues.length>0}).map(g=><React.Fragment key={g.id}><div className="nav-caption nav-heading">{g.label}</div><nav className="side-nav" aria-label={g.label}>{g.items.map(id=>NAV_BY_ID[id]).map(n=><button key={n.id} className={cx('nav-item',page===n.id||(page==='player'&&n.id==='players')||(page==='match-detail'&&n.id==='matches')?'active':'')} onClick={()=>{setPage(n.id);setMobileMenu(false)}}><n.icon size={18}/><span>{n.label}{n.id==='hub'&&hub.leagues.some(l=>l.resultsConfirmed+l.resultsDisputed>0)&&<span className="nav-badge" aria-label="Results to review"/>}</span>{n.id==='night'&&<span className="nav-live"/>}</button>)}</nav></React.Fragment>)}<div className="sidebar-bottom"><div className="season-card"><div className="season-icon"><Award size={17}/></div><div><strong>{league?.season||'2026 Season'}</strong><small>Season in progress</small></div><span className="green-indicator"/></div><button className="user-mini" onClick={()=>setPage('membership')}><div className="admin-avatar">{String(user?.user_metadata?.full_name||user?.email||'RS').split(/[\s@]/).filter(Boolean).map(x=>x[0]).slice(0,2).join('').toUpperCase()}</div><div><strong>{user?.user_metadata?.full_name||user?.email||'Account'}</strong><small>{[myGame.profiles.length>0&&'Player',organisesAnyLeague(data.leagues)&&'Organiser'].filter(Boolean).join(' · ')||'Account'}</small></div><Settings size={15}/></button></div></aside>
     {mobileMenu&&<button className="mobile-scrim" onClick={()=>setMobileMenu(false)} aria-label="Close menu"/>}
-    <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="menu-trigger icon-btn" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={13}/><strong>{page==='home'?'Overview':page==='table'?'League table':page==='night'?'Match night':page==='player'?'Player profile':page==='match-detail'?'Match details':page==='admin'?'Admin':'Matches'}</strong></div></div><div className="topbar-actions"><div className="season-pill"><span className="green-indicator"/> {league?.season||'Current season'}</div><button className="icon-btn notification-btn" onClick={()=>setToast('No new notifications')}><Bell size={18}/><i/></button><div className="top-avatar">RS</div></div></header><div className="content-wrap">{renderContent()}</div><footer className="app-footer"><span>© 2026 RackStats</span><span>Built for the love of the game <span className="footer-dot">●</span></span></footer></main>{renderModal()}{toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}</div>;
+    <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="menu-trigger icon-btn" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={13}/><strong>{page==='my-game'?'My Game':page==='hub'?'Organiser Hub':page==='membership'?'Membership':page==='home'?'Overview':page==='table'?'League table':page==='night'?'Match night':page==='player'?'Player profile':page==='match-detail'?'Match details':page==='admin'?'Manage league':page==='players'?'Players':'Matches'}</strong></div></div><div className="topbar-actions"><div className="season-pill"><span className="green-indicator"/> {league?.season||'Current season'}</div><button className="icon-btn notification-btn" onClick={()=>setToast('No new notifications')}><Bell size={18}/><i/></button><div className="top-avatar">RS</div></div></header><div className="content-wrap">{renderContent()}</div><footer className="app-footer"><span>© 2026 RackStats</span><span>Built for the love of the game <span className="footer-dot">●</span></span></footer></main>{renderModal()}{toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}</div>;
 
   function renderPage(){
   return page === 'home' || page === 'signup' ? renderHome()
   : page === 'matches' ? renderMatches()
   : page === 'table' ? renderTable()
   : page === 'players' ? renderPlayers()
-  : page === 'membership' ? renderMembership()	
+  : page === 'membership' ? renderMembership()
+  : page === 'my-game' ? renderMyGame()
+  : page === 'hub' ? (organisesAnyLeague(data.leagues) ? renderHub() : renderHome())
   : page === 'player' ? renderPlayer()
   : page === 'night' ? renderNight()
   : page === 'match-detail' ? renderDetail()

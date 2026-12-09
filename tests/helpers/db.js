@@ -38,12 +38,16 @@ export const MIGRATION_0013 = repoFile('supabase/migrations/0013_audit_log_seque
 export const DOWN_0013 = repoFile('supabase/rollback/0013_down.sql');
 export const MIGRATION_0014 = repoFile('supabase/migrations/0014_billing_grace_from_period_end.sql');
 export const DOWN_0014 = repoFile('supabase/rollback/0014_down.sql');
+export const MIGRATION_0015 = repoFile('supabase/migrations/0015_my_game_and_organiser_hub.sql');
+export const DOWN_0015 = repoFile('supabase/rollback/0015_down.sql');
+export const MIGRATION_0016 = repoFile('supabase/migrations/0016_account_avatars.sql');
+export const DOWN_0016 = repoFile('supabase/rollback/0016_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 // Privilege hardening, independent of the result workflow (H1, H3, H4).
 export const HARDENING = [MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
 // The full Live sequence (Phases A, B, D, E) in the approved order.
-export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014];
+export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];
@@ -70,7 +74,16 @@ const SUPABASE_STUBS = `
                     (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid $$;
   grant usage on schema auth to anon, authenticated, service_role;
   grant execute on function auth.uid() to anon, authenticated, service_role;
-  create table storage.buckets (id text primary key, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+  create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+  -- storage.objects as Supabase Storage keeps it: RLS on, the API roles hold
+  -- table privileges, and only policies decide. (The storage API itself, which
+  -- also enforces the bucket's size and type limits, is not emulated.)
+  create table storage.objects (
+    id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id), name text,
+    owner_id text, metadata jsonb, created_at timestamptz default now(), unique (bucket_id, name));
+  alter table storage.objects enable row level security;
+  grant usage on schema storage to anon, authenticated, service_role;
+  grant all on storage.objects to anon, authenticated, service_role;
 `;
 
 // Builds: stubs → baseline → 5 confirmed test users → staging seed → optional

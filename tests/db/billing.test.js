@@ -558,7 +558,7 @@ describe('0012 migration safety', () => {
 
   test('recommended Live order works: 0007–0009, 0001–0005, 0012, then 0010 and 0011', async () => {
     const d = await buildDb({ migrations: [...HARDENING, ...RESULTS, MIGRATION_0012, MIGRATION_0010, MIGRATION_0011] });
-    const full = await buildDb({ migrations: LIVE_SEQUENCE });
+    const full = await buildDb({ migrations: [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012] });
     assert.deepEqual(await privilegeSnapshot(d), await privilegeSnapshot(full));
   });
 

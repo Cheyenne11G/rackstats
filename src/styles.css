@@ -139,3 +139,10 @@
 .billing-footnote{font-size:12px;padding:0 4px}
 .insights-h2h{margin-top:14px}
 @media (max-width:600px){.billing-current-grid{padding:14px}.billing-history-row{grid-template-columns:1fr auto}.billing-history-row span:first-child{grid-column:1/-1;opacity:.7}}
+/* My Game / Organiser Hub */
+button.history-row{width:100%;background:none;border:0;border-bottom:1px solid #273029;color:inherit;font:inherit;text-align:left;cursor:pointer}
+button.history-row:hover{background:#ffffff06}
+button.history-row:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.nav-badge{display:inline-block;width:7px;height:7px;margin-left:8px;border-radius:50%;background:#f0b44c;vertical-align:middle}
+.side-nav+.nav-heading{padding-top:14px}
+.my-avatar-wrap{position:relative}
