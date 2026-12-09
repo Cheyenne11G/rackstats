@@ -5,15 +5,17 @@ import {
   Download, Flame, Gauge, LayoutDashboard, ListOrdered, MapPin, Menu, Plus,
   Search, Settings, ShieldCheck, Swords, Table2, Target, Trophy, UserRound,
   Users, X, Zap, ImagePlus, SlidersHorizontal, Pencil, Trash2, Play, Flag,
-  CalendarPlus, Share2, Mail, CheckCircle2
+  CalendarPlus, Share2, Mail, CheckCircle2, Archive
 } from 'lucide-react';
-import { supabase } from './supabase';
+import { supabase, supabaseEnv } from './supabase';
 import { canViewLeagueMembers, canManageLeagueMembers, canManageFixtures } from './permissions.js';
 import { FIXTURE_STATUSES, toDateTimeLocal, mapMatchRow, mapChallengeRow, buildFixtureWrite, fixtureSelectOptions, fixtureVenueOptions } from './fixtures.js';
 import { createResultsLoader, fixtureResults, resultDetailKey, awaitingReview, IDLE_RESULTS, IDLE_RESULT_DETAIL } from './results.js';
 import { respondToMatchResult, canRespondTo, waitingSides, disputeReasonError, OPPOSING_SIDE_NOTE } from './resultResponses.js';
 import { buildResultSubmission, submitMatchResult, submissionAvailability, teamRoster, teamScore } from './resultSubmission.js';
 import { approveResult, overrideApproveResult, rejectResult, reviewActions, reviewReasonError, REVIEW_PARTICIPANT_NOTE } from './resultReview.js';
+import { mapPlayerRow, createPlayerLoader, isArchived, activePlayers, visiblePlayers, archivedPlayerIds, playerOptions } from './players.js';
+import { OPENING_STAT_KEYS, fetchOpeningStats, setOpeningStats, archivePlayer, restorePlayer, openingStatsReasonError, archiveReasonError, restoreReasonError } from './playerAdmin.js';
 
 const initial = {
   league: "Leonardo's Guest House League",
@@ -163,33 +165,11 @@ async function loadUserLeagues(userId) {
   );
 }
 
-// Columns the app reads from `players`. Explicit (never '*') so that private
-// columns such as email are not sent to the browser.
-const PLAYER_COLUMNS='id,league_id,name,team_id,rank,played,wins,losses,frames_won,frames_lost,golden_breaks,run_out_bnf,dry_breaks,successful_breaks,pots_made,shots_taken,avatar,form';
-
-// Maps a Supabase `players` row to the UI player shape.
-// Used by loadLeagueData and by Add Player, so both produce identical objects.
-function mapPlayerRow(row){
-  return {
-    id:row.id,
-    name:row.name||'',
-    teamId:row.team_id||'',
-    rank:Number(row.rank)||0,
-    played:Number(row.played)||0,
-    wins:Number(row.wins)||0,
-    losses:Number(row.losses)||0,
-    framesWon:Number(row.frames_won)||0,
-    framesLost:Number(row.frames_lost)||0,
-    goldenBreaks:Number(row.golden_breaks)||0,
-    runOutBnF:Number(row.run_out_bnf)||0,
-    dryBreaks:Number(row.dry_breaks)||0,
-    successfulBreaks:Number(row.successful_breaks)||0,
-    potsMade:Number(row.pots_made)||0,
-    shotsTaken:Number(row.shots_taken)||0,
-    avatar:row.avatar||'',
-    form:Array.isArray(row.form)?row.form:[]
-  };
-}
+// Players are read with explicit columns (src/players.js). The loader picks
+// the columns for this environment once per session: archived_at where it is
+// readable (Staging after 0011); on Live only, a missing archived_at column
+// falls back to the base columns. Never '*', never the archive reason.
+const playerLoader = createPlayerLoader({ appEnv: supabaseEnv.appEnv });
 
 // Reads a numeric form value. A blank or invalid value keeps `fallback`
 // (the existing value when editing), so stats are never silently reset to 0.
@@ -201,7 +181,7 @@ const numOr = (value, fallback = 0) => {
 
 async function loadLeagueData(leagueId){
   const [playersResult,teamsResult,venuesResult,matchesResult,challengesResult] = await Promise.all([
-    supabase.from('players').select(PLAYER_COLUMNS).eq('league_id',leagueId),
+    playerLoader.load(supabase,leagueId),
     supabase.from('teams').select('*').eq('league_id',leagueId),
     supabase.from('venues').select('*').eq('league_id',leagueId),
     supabase.from('matches').select('*').eq('league_id',leagueId),
@@ -307,6 +287,12 @@ const [signupCode,setSignupCode] = useState('');
   const [toast,setToast] = useState('');
   const [mobileMenu,setMobileMenu] = useState(false);
   const [sortMode,setSortMode] = useState('points');
+  // Shared "Show archived" toggle (Players directory and Admin › Players); off by default.
+  const [showArchived,setShowArchived] = useState(false);
+  // Opening stats / archive / restore (src/playerAdmin.js): one action at a time.
+  const playerAdminRef = useRef(false);
+  const [playerAdminBusy,setPlayerAdminBusy] = useState(false);
+  const openingStatsRequestRef = useRef(0);
   // Results (read-only, src/results.js). Kept separate from league loading: a
   // results failure never blocks league data, and stale responses are ignored.
   const [resultsState,setResultsState] = useState(IDLE_RESULTS);
@@ -621,6 +607,13 @@ const switchLeague = async (leagueId, { nextPage = 'home', successToast = '' } =
   const players = data.players;
   const teamBy = id=>data.teams.find(t=>t.id===id);
   const playerBy = id=>data.players.find(p=>p.id===id);
+  // Archive support is known once players have loaded (src/players.js). Without
+  // it (Live before 0002/0011) every player is treated as active.
+  const archiveSupported = playerLoader.archiveSupported();
+  const archivedIds = archivedPlayerIds(players);
+  // One "Show archived" control, used by the Players directory and Admin › Players (same markup, same shared state).
+  const archiveToggle = archiveSupported&&<button type="button" className={cx('filter-toggle',showArchived&&'active')} aria-pressed={showArchived} title={showArchived?'Showing archived players':'Archived players hidden'} onClick={()=>setShowArchived(on=>!on)}><Archive size={13}/> Show archived</button>;
+  const archivedBadge = p=>isArchived(p)&&<span className="pill warning-pill">Archived</span>;
   const venueBy = id=>data.venues.find(v=>v.id===id);
   const leagueMatches = data.matches.filter(m=>m.leagueId===activeLeague);
   const leagueChallenges = data.challenges.filter(m=>m.leagueId===activeLeague);
@@ -718,6 +711,14 @@ const switchLeague = async (leagueId, { nextPage = 'home', successToast = '' } =
   const resultRows = fx=>fx?.gamesCount||Math.max(1,modal?.rows||1);
   const readResultGames = (v,n)=>Array.from({length:n},(_,i)=>({homePlayerId:v[`g${i}_home`]||'',awayPlayerId:v[`g${i}_away`]||'',homeFrames:v[`g${i}_hf`],awayFrames:v[`g${i}_af`]}));
   const openPlayer = p=>{setSelectedPlayer(p);setPage('player')};
+  // Adjust opening stats: opens at once, then loads the player's opening row
+  // (src/playerAdmin.js). A response for a modal that was closed or reopened
+  // for another player is ignored.
+  const openOpeningStats = p=>{
+    const req=++openingStatsRequestRef.current;
+    setModal({kind:'adjust-opening-stats',item:p,opening:{status:'loading'},req});
+    fetchOpeningStats(supabase,p.id).then(r=>setModal(md=>md&&md.kind==='adjust-opening-stats'&&md.req===req?{...md,opening:r}:md));
+  };
   const openMatch = (m,type,returnTo=null)=>{setSelectedMatch({...m,_type:type||m.type||'team'});setDetailReturn(returnTo);setPage('match-detail')};
   const setLeague = id=>switchLeague(id);
   const exportICS = (m,type)=>{
@@ -787,7 +788,7 @@ const renderHome=()=> <div className="page-stack">
     </div>
     <div className="welcome-row"><div><div className="eyebrow">LEAGUE CONTROL CENTRE</div><h1>Pool, <span>tracked.</span></h1><p>Your game. Your numbers. Every frame matters.</p></div><div className="welcome-mark"><div className="eight-ball">8</div><span>RACKSTATS</span></div></div>
     <div className="stat-grid four">
-      <Stat label="Players" value={players.filter(p=>teams.some(t=>t.id===p.teamId)).length} icon={Users} sub="Across all rosters"/>
+      <Stat label="Players" value={activePlayers(players).filter(p=>teams.some(t=>t.id===p.teamId)).length} icon={Users} sub="Across all rosters"/>
       <Stat label="Upcoming fixtures" value={allUpcomingCount} icon={CalendarDays} accent sub="Team + 1v1 matches"/>
       <Stat label="Teams in league" value={teams.length} icon={ShieldCheck} sub="Active standings"/>
       <Stat label="1v1 challenges" value={leagueChallenges.length} icon={Swords} sub="Head-to-head pool"/>
@@ -914,9 +915,9 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
   function Empty({icon:Icon,title,text}){return <div className="empty"><div><Icon size={22}/></div><strong>{title}</strong><p>{text}</p></div>}
   const renderTable=()=> <div className="page-stack"><SectionTitle eyebrow="SEASON STANDINGS" title="League table" sub={`${league?.name} · ${league?.season||'Current season'}`} action={<button className="secondary-btn" onClick={()=>setSortMode(sortMode==='points'?'frame':'points')}><SlidersHorizontal size={15}/> Sort: {sortMode==='points'?'Points':'Frame diff'}</button>}/><div className="table-panel"><div className="table-heading"><div><span className="eyebrow">CURRENT RANKING</span><h3>Team standings</h3></div><span className="pill">{teams.length} teams</span></div><div className="responsive-table"><table><thead><tr><th>POS</th><th>TEAM</th><th>PL</th><th>W</th><th>L</th><th>PTS</th><th>FRAME DIFF.</th></tr></thead><tbody>{sortedTeams.map((t,i)=>{const diff=t.frameWon-t.frameLost;return <tr key={t.id}><td><span className={cx('rank-cell',i<3&&`rank-${i+1}`)}>{i+1}</span></td><td><div className="table-team"><span className="team-mark">{t.name.slice(0,2).toUpperCase()}</span><strong>{t.name}</strong></div></td><td>{t.played}</td><td className="muted">{t.wins}</td><td className="muted">{t.losses}</td><td><strong>{t.points}</strong></td><td><span className={cx('frame-diff',diff>0?'positive':diff<0?'negative':'neutral')}>{diff>0?'+':''}{diff}</span></td></tr>})}</tbody></table></div><div className="table-note"><span><i className="legend-dot green-dot"/>Top 3 positions highlighted</span><span>Points first · Frame difference tiebreaker</span></div></div></div>;
 
-  const renderPlayers=()=> <div className="page-stack"><SectionTitle eyebrow="PLAYER DIRECTORY" title="Players" sub="Player stats, form, and head-to-head records." action={<button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={16}/> Add player</button>}/><div className="searchbar"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search players or teams…"/><span>{players.filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).length} players</span></div><div className="players-grid">{players.filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).map(p=><button className="player-card" key={p.id} onClick={()=>openPlayer(p)}><div className="player-card-top"><PlayerAvatar p={p}/><span className="player-rank">#{p.rank}</span></div><strong>{p.name}</strong><span className="player-team">{teamBy(p.teamId)?.name||'Unassigned'}</span><div className="player-card-stats"><div><b>{p.wins}</b><small>WINS</small></div><div><b>{percent(p.wins,p.played)}%</b><small>WIN RATE</small></div><div><b className={p.framesWon-p.framesLost>=0?'green':'red'}>{p.framesWon-p.framesLost>0?'+':''}{p.framesWon-p.framesLost}</b><small>FRAME DIFF.</small></div></div><div className="player-card-bottom"><FormStrip form={p.form||[]}/><span>View profile <ArrowRight size={13}/></span></div></button>)}</div></div>;
+  const renderPlayers=()=> <div className="page-stack"><SectionTitle eyebrow="PLAYER DIRECTORY" title="Players" sub="Player stats, form, and head-to-head records." action={<button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={16}/> Add player</button>}/><div className="searchbar"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search players or teams…"/><span>{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).length} players</span>{archiveToggle}</div><div className="players-grid">{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)&&`${p.name} ${teamBy(p.teamId)?.name}`.toLowerCase().includes(search.toLowerCase())).map(p=><button className="player-card" key={p.id} onClick={()=>openPlayer(p)}><div className="player-card-top"><PlayerAvatar p={p}/><span className="player-rank">#{p.rank}</span></div><strong>{p.name}</strong>{archivedBadge(p)}<span className="player-team">{teamBy(p.teamId)?.name||'Unassigned'}</span><div className="player-card-stats"><div><b>{p.wins}</b><small>WINS</small></div><div><b>{percent(p.wins,p.played)}%</b><small>WIN RATE</small></div><div><b className={p.framesWon-p.framesLost>=0?'green':'red'}>{p.framesWon-p.framesLost>0?'+':''}{p.framesWon-p.framesLost}</b><small>FRAME DIFF.</small></div></div><div className="player-card-bottom"><FormStrip form={p.form||[]}/><span>View profile <ArrowRight size={13}/></span></div></button>)}</div></div>;
 
-  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><label className="upload-avatar"><PlayerAvatar p={p} size="lg"/><span><ImagePlus size={14}/></span><input type="file" accept="image/*" onChange={e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{update('players',p.id,{avatar:reader.result});setSelectedPlayer({...p,avatar:reader.result});setToast('Profile photo updated')};reader.readAsDataURL(file)}}/></label><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1><p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{playerPlanActive ?<div className="signature-grid"><Stat label="Golden breaks" value={p.goldenBreaks} icon={Crown} accent/><Stat label="Run out BnF" value={p.runOutBnF} icon={Flame}/><Stat label="Successful breaks" value={p.successfulBreaks} icon={Zap} accent sub={`${percent(p.successfulBreaks,p.successfulBreaks+p.dryBreaks)}% success`}/><Stat label="Dry breaks" value={p.dryBreaks} icon={Activity}/><Stat label="Pots made" value={p.potsMade} icon={Target} accent sub={`${percent(p.potsMade,p.shotsTaken)}% of shots`}/><Stat label="Shots taken" value={p.shotsTaken} icon={Gauge}/></div> : <div className="muted-copy">	
+  const renderPlayer=()=>{const p=players.find(x=>x.id===selectedPlayer?.id)||selectedPlayer;if(!p)return <Empty icon={Users} title="Player not found" text="Choose a player from the directory."/>;const team=teamBy(p.teamId);const hist=leagueChallenges.filter(c=>c.playerAId===p.id||c.playerBId===p.id).sort((a,b)=>new Date(b.date)-new Date(a.date));const teamHist=leagueMatches.filter(m=>[teamBy(m.homeId)?.players,teamBy(m.awayId)?.players].some(arr=>arr?.includes(p.id))).sort((a,b)=>new Date(b.date)-new Date(a.date));const rate=percent(p.wins,p.played);const frameDiff=p.framesWon-p.framesLost;return <div className="page-stack"><button className="back-link" onClick={()=>setPage('players')}><ChevronLeft size={16}/> Back to players</button><div className="profile-hero"><div className="profile-main"><label className="upload-avatar"><PlayerAvatar p={p} size="lg"/><span><ImagePlus size={14}/></span><input type="file" accept="image/*" onChange={e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{update('players',p.id,{avatar:reader.result});setSelectedPlayer({...p,avatar:reader.result});setToast('Profile photo updated')};reader.readAsDataURL(file)}}/></label><div><div className="eyebrow">PLAYER PROFILE · RANK #{p.rank}</div><h1>{p.name}</h1>{archivedBadge(p)}<p>{team?.name||'Independent player'} <span className="dot-sep">·</span> {league?.name}</p><div className="profile-form"><span>RECENT FORM</span><FormStrip form={p.form||[]}/></div></div></div><button className="secondary-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button></div><div className="stat-grid four"><Stat label="Win rate" value={`${rate}%`} icon={Target} accent sub={`${p.wins} wins from ${p.played} matches`}/><Stat label="Matches played" value={p.played} icon={Activity} sub={`${p.losses} losses`}/><Stat label="Frames won" value={p.framesWon} icon={Trophy} sub={`${p.framesLost} frames lost`}/><Stat label="Frame difference" value={`${frameDiff>0?'+':''}${frameDiff}`} icon={Gauge} accent={frameDiff>0} sub="Frames won − frames lost"/></div><div className="profile-stats-grid"><section className="panel"><SectionTitle eyebrow="BREAK & CLEARANCE" title="Signature stats"/>{playerPlanActive ?<div className="signature-grid"><Stat label="Golden breaks" value={p.goldenBreaks} icon={Crown} accent/><Stat label="Run out BnF" value={p.runOutBnF} icon={Flame}/><Stat label="Successful breaks" value={p.successfulBreaks} icon={Zap} accent sub={`${percent(p.successfulBreaks,p.successfulBreaks+p.dryBreaks)}% success`}/><Stat label="Dry breaks" value={p.dryBreaks} icon={Activity}/><Stat label="Pots made" value={p.potsMade} icon={Target} accent sub={`${percent(p.potsMade,p.shotsTaken)}% of shots`}/><Stat label="Shots taken" value={p.shotsTaken} icon={Gauge}/></div> : <div className="muted-copy">
   Unlock Signature Stats, including golden breaks, run-outs and detailed performance insights with Player Pro.
 </div>}</section><section className="panel"><SectionTitle eyebrow="HEAD TO HEAD" title="1v1 challenges" sub="Individual match history."/><div className="history-list">{hist.length?hist.map(c=>{const isA=c.playerAId===p.id;const won=c.status==='Finished'&&(isA?c.scoreA>c.scoreB:c.scoreB>c.scoreA);const opponent=playerBy(isA?c.playerBId:c.playerAId);return <div className="history-row" key={c.id}><div><strong>{opponent?.name||'Opponent'}</strong><small>{fmtDate(c.date)} · {c.raceTo?`Race to ${c.raceTo}`:'Race to not set'}</small></div><div className="history-score"><b>{isA?c.scoreA:c.scoreB}</b><span>–</span><b>{isA?c.scoreB:c.scoreA}</b></div><span className={cx('result-tag',c.status!=='Finished'?'tag-upcoming':won?'tag-win':'tag-loss')}>{c.status==='Finished'?(won?'WIN':'LOSS'):c.status}</span></div>}) : <p className="muted-copy">No 1v1 challenges recorded yet.</p>}</div></section></div><section className="panel"><SectionTitle eyebrow="MATCH HISTORY" title="Recent team fixtures"/><div className="match-list">{teamHist.slice(0,3).map(m=><MatchCard key={m.id} m={m} compact/>)}</div>{!teamHist.length&&<p className="muted-copy">No team match history found.</p>}</section></div>};
 
@@ -930,7 +931,7 @@ const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXT
     // visible; the database decides who may actually submit (option b).
     const type=ch?'challenge':'team';
     const live=(ch?data.challenges:data.matches).find(x=>x.id===m.id)||m;
-    const avail=submissionAvailability({fixture:live,type,resultsStatus:resultsState.leagueId===activeLeague?resultsState.status:'loading',current:visibleResultsFor(m,type)});
+    const avail=submissionAvailability({fixture:live,type,resultsStatus:resultsState.leagueId===activeLeague?resultsState.status:'loading',current:visibleResultsFor(m,type),archivedPlayerIds:archivedIds});
     const submitBtn=avail.show?<button className="primary-btn" disabled={avail.disabled||submittingResult} title={avail.reason||undefined} onClick={()=>{setResultPreview({home:0,away:0});setModal({kind:'submit-result',item:live,type,rows:1})}}><Flag size={15}/> Submit result</button>:null;
     const head=<><SectionTitle eyebrow="RESULT" title="Match result" sub="Result versions recorded for this fixture." action={submitBtn}/>{avail.show&&avail.reason&&<p className="form-hint">{avail.reason}</p>}</>;
     if(resultsState.status==='idle'||resultsState.status==='loading'||resultsState.leagueId!==activeLeague)return <div className="panel">{head}<p className="muted-copy">Loading results…</p></div>;
@@ -1348,7 +1349,7 @@ const renderSignup=()=>(
   </div>
   )
 );
-const renderAdmin=()=>{const tabs=['Awaiting review','Matches','1v1 fixtures','Teams','Players','Leagues','Venues','Members','Settings'];const reviewQueue=awaitingReview(resultsState,{leagueId:activeLeague,matches:leagueMatches,challenges:leagueChallenges});const reviewReady=resultsState.status==='ready'&&resultsState.leagueId===activeLeague;const tabLabel=t=>t==='Awaiting review'&&reviewReady?`Awaiting review (${reviewQueue.length})`:t;return <div className="page-stack"><SectionTitle eyebrow="CONTROL ROOM" title="Admin" sub="Manage the league, fixtures, rosters and match-night queues." action={<button className="secondary-btn" onClick={resetDemo}>Reload league data</button>}/><div className="admin-tabs">{tabs.map(t=><button key={t} className={adminTab===t?'active':''} onClick={()=>setAdminTab(t)}>{tabLabel(t)}</button>)}</div>{adminTab==='Awaiting review'&&<AdminReviewQueue items={reviewQueue}/>}{adminTab==='Matches'&&<AdminMatches items={leagueMatches} type="team"/>}{adminTab==='1v1 fixtures'&&<AdminMatches items={leagueChallenges} type="challenge"/>}{adminTab==='Teams'&&<div className="panel"><div className="admin-head"><div><h3>Teams</h3><p>Manage league rosters and standings.</p></div><button className="primary-btn" onClick={()=>setModal({kind:'team'})}><Plus size={15}/> Add team</button></div><div className="admin-list">{teams.map(t=><div className="admin-row" key={t.id}><div className="team-mark">{t.name.slice(0,2).toUpperCase()}</div><div className="admin-row-main"><strong>{t.name}</strong><small>{t.players?.length||0} rostered players · {t.played} played</small></div><button className="icon-btn" onClick={()=>setModal({kind:'edit-team',item:t})}><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={()=>remove('teams',t.id)}><Trash2 size={15}/></button></div>)}</div></div>}{adminTab==='Players'&&<div className="panel"><div className="admin-head"><div><h3>Players</h3><p>Profiles and player statistics.</p></div><button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={15}/> Add player</button></div><div className="admin-list">{players.filter(p=>teams.some(t=>t.id===p.teamId)).map(p=><div className="admin-row" key={p.id}><PlayerAvatar p={p}/><div className="admin-row-main"><strong>{p.name}</strong><small>{teamBy(p.teamId)?.name||'Unassigned'} · Rank #{p.rank}</small></div><button className="icon-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={()=>remove('players',p.id)}><Trash2 size={15}/></button></div>)}</div></div>}{adminTab==='Leagues'&&<div className="panel"><div className="admin-head"><div><h3>Leagues</h3><p>Support for up to five active leagues.</p></div><button className="primary-btn" disabled={data.leagues.length>=5} onClick={()=>setModal({kind:'league'})}><Plus size={15}/> Add league</button></div><div className="admin-list">{data.leagues.map(l=><div className="admin-row" key={l.id}><div className="admin-row-main"><strong>{l.name}</strong><small>{l.season} · Code: {l.inviteCode||'Not available'}</small></div>
+const renderAdmin=()=>{const tabs=['Awaiting review','Matches','1v1 fixtures','Teams','Players','Leagues','Venues','Members','Settings'];const reviewQueue=awaitingReview(resultsState,{leagueId:activeLeague,matches:leagueMatches,challenges:leagueChallenges});const reviewReady=resultsState.status==='ready'&&resultsState.leagueId===activeLeague;const tabLabel=t=>t==='Awaiting review'&&reviewReady?`Awaiting review (${reviewQueue.length})`:t;return <div className="page-stack"><SectionTitle eyebrow="CONTROL ROOM" title="Admin" sub="Manage the league, fixtures, rosters and match-night queues." action={<button className="secondary-btn" onClick={resetDemo}>Reload league data</button>}/><div className="admin-tabs">{tabs.map(t=><button key={t} className={adminTab===t?'active':''} onClick={()=>setAdminTab(t)}>{tabLabel(t)}</button>)}</div>{adminTab==='Awaiting review'&&<AdminReviewQueue items={reviewQueue}/>}{adminTab==='Matches'&&<AdminMatches items={leagueMatches} type="team"/>}{adminTab==='1v1 fixtures'&&<AdminMatches items={leagueChallenges} type="challenge"/>}{adminTab==='Teams'&&<div className="panel"><div className="admin-head"><div><h3>Teams</h3><p>Manage league rosters and standings.</p></div><button className="primary-btn" onClick={()=>setModal({kind:'team'})}><Plus size={15}/> Add team</button></div><div className="admin-list">{teams.map(t=><div className="admin-row" key={t.id}><div className="team-mark">{t.name.slice(0,2).toUpperCase()}</div><div className="admin-row-main"><strong>{t.name}</strong><small>{(t.players||[]).filter(id=>!archivedIds.includes(id)).length} rostered players · {t.played} played</small></div><button className="icon-btn" onClick={()=>setModal({kind:'edit-team',item:t})}><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={()=>remove('teams',t.id)}><Trash2 size={15}/></button></div>)}</div></div>}{adminTab==='Players'&&<div className="panel"><div className="admin-head"><div><h3>Players</h3><p>Profiles and player statistics.</p></div><div className="admin-head-actions">{archiveToggle}<button className="primary-btn" onClick={()=>setModal({kind:'player'})}><Plus size={15}/> Add player</button></div></div><div className="admin-list">{visiblePlayers(players,{showArchived}).filter(p=>teams.some(t=>t.id===p.teamId)).map(p=><div className="admin-row" key={p.id}><PlayerAvatar p={p}/><div className="admin-row-main"><strong>{p.name}</strong>{archivedBadge(p)}<small>{teamBy(p.teamId)?.name||'Unassigned'} · Rank #{p.rank}</small></div><button className="icon-btn" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/></button><button className="secondary-btn" onClick={()=>openOpeningStats(p)}><SlidersHorizontal size={15}/> Opening stats</button>{archiveSupported&&(isArchived(p)?<button className="secondary-btn" onClick={()=>setModal({kind:'restore-player',item:p})}>Restore</button>:<button className="secondary-btn" onClick={()=>setModal({kind:'archive-player',item:p})}>Archive</button>)}<button className="icon-btn danger-icon" onClick={()=>remove('players',p.id)}><Trash2 size={15}/></button></div>)}</div></div>}{adminTab==='Leagues'&&<div className="panel"><div className="admin-head"><div><h3>Leagues</h3><p>Support for up to five active leagues.</p></div><button className="primary-btn" disabled={data.leagues.length>=5} onClick={()=>setModal({kind:'league'})}><Plus size={15}/> Add league</button></div><div className="admin-list">{data.leagues.map(l=><div className="admin-row" key={l.id}><div className="admin-row-main"><strong>{l.name}</strong><small>{l.season} · Code: {l.inviteCode||'Not available'}</small></div>
 <button className="secondary-btn" onClick={async()=>{if(!l.inviteCode){setToast('No invite code available');return;}try{await navigator.clipboard.writeText(l.inviteCode);setToast('Invite code copied');}catch{setToast('Could not copy invite code');}}}>Copy code</button><button className="secondary-btn" onClick={async()=>{const shareText=`Join my RackStats league "${l.name}" using code: ${l.inviteCode}`;if(navigator.share){try{await navigator.share({title:`Join ${l.name}`,text:shareText});}catch{} }else{try{await navigator.clipboard.writeText(shareText);setToast('League invite copied');}catch{setToast('Could not share invite');}}}}>Share league</button><button className="icon-btn" onClick={()=>switchLeague(l.id,{nextPage:'admin',successToast:'Active league changed'})}><CheckCircle2 size={16}/></button><button className="icon-btn" onClick={()=>setModal({kind:'edit-league',item:l})}><Pencil size={15}/></button></div>)}</div></div>}{adminTab==='Venues'&&<div className="panel"><div className="admin-head"><div><h3>Venues & tables</h3><p>Venue details and table availability.</p></div><button className="primary-btn" onClick={()=>setModal({kind:'venue'})}><Plus size={15}/> Add venue</button></div><div className="admin-list">{data.venues.map(v=><div className="admin-row" key={v.id}><div className="venue-symbol"><MapPin size={17}/></div><div className="admin-row-main"><strong>{v.name}</strong><small>{v.location} · {v.tables} tables</small></div><button className="icon-btn" onClick={()=>setModal({kind:'edit-venue',item:v})}><Pencil size={15}/></button><button className="icon-btn danger-icon" onClick={()=>remove('venues',v.id)}><Trash2 size={15}/></button></div>)}</div></div>}
 {adminTab==='Members'&&<div className="panel"><div className="admin-head"><div><h3>League members</h3><p>Manage access and member roles.</p></div><span className="pill">{leagueMembers.length} members</span></div>{!canManageLeagueMembers(currentRole)&&<p className="muted-copy">Only the league owner can change roles or remove members.</p>}<div className="admin-list">{leagueMembers.map(member=><div className="admin-row" key={member.user_id}><div className="admin-row-main"><strong>{member.user_id===user?.id?'You':member.user_id.slice(0,8)+'...'}</strong><small>{member.role.charAt(0).toUpperCase()+member.role.slice(1)}</small></div>{canManageLeagueMembers(currentRole)&&member.role!=='owner'&&<><button className="secondary-btn" onClick={async()=>{const newRole=member.role==='player'?'organiser':'player';const {error}=await supabase.rpc('update_league_member_role',{p_league_id:activeLeague,p_user_id:member.user_id,p_new_role:newRole});if(error){setToast(error.message);return;}const {data:updated}=await supabase.from('league_members').select('user_id,role').eq('league_id',activeLeague);setLeagueMembers(updated??[]);setToast('Member role updated');}}>{member.role==='player'?'Make organiser':'Make player'}</button><button className="icon-btn danger-icon" onClick={async()=>{if(!window.confirm('Remove this member from the league?'))return;const {error}=await supabase.rpc('remove_league_member',{p_league_id:activeLeague,p_user_id:member.user_id});if(error){setToast(error.message);return;}setLeagueMembers(current=>current.filter(m=>m.user_id!==member.user_id));setToast('Member removed');}}><Trash2 size={15}/></button></>}</div>)}</div></div>}
 {adminTab==='Settings'&&<div className="panel settings-panel"><div className="settings-line"><div><strong>Match reminders</strong><p>Reminder timing preference for players.</p></div><select className="select" defaultValue="60"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option><option value="120">2 hours</option></select></div><div className="settings-line"><div><strong>In-app notifications</strong><p>Queue and match-start banners.</p></div><span className="pill green-pill">Enabled in prototype</span></div><div className="settings-line"><div><strong>Email delivery</strong><p>Requires a backend email provider and scheduled server job.</p></div><span className="pill warning-pill">Not connected</span></div><div className="settings-line"><div><strong>Google Calendar sync</strong><p>Individual player account connection was not authorised.</p></div><span className="pill">Not connected</span></div><div className="settings-line"><div><strong>Data storage</strong><p>Prototype currently saves to this browser's local storage.</p></div><span className="pill warning-pill">Local only</span></div></div>}</div>};
@@ -1365,7 +1366,45 @@ const renderAdmin=()=>{const tabs=['Awaiting review','Matches','1v1 fixtures','T
   }
   function AdminMatches({items,type}){const ch=type==='challenge';return <div className="panel"><div className="admin-head"><div><h3>{ch?'1v1 fixtures':'Team fixtures'}</h3><p>Scores, status, venue, table and queue order.</p></div><button className="primary-btn" onClick={()=>setModal({kind:ch?'challenge':'match'})}><Plus size={15}/> Add fixture</button></div><div className="admin-list">{items.sort((a,b)=>new Date(a.date)-new Date(b.date)).map(m=><div className="admin-row" key={m.id}><div className={cx('admin-status-icon',m.status==='In Progress'?'live-bg':m.status==='Finished'?'done-bg':'upcoming-bg')}>{ch?<Swords size={16}/>:<CalendarDays size={16}/>}</div><div className="admin-row-main"><strong>{ch?`${playerBy(m.playerAId)?.name||'Player'} vs ${playerBy(m.playerBId)?.name||'Player'}`:`${teamBy(m.homeId)?.name||'Team'} vs ${teamBy(m.awayId)?.name||'Team'}`}</strong><small>{fmtFull(m.date)} · {venueBy(m.venueId)?.name||'Venue'} · Table {m.table} · Queue #{m.queue||'—'}</small><small>{m.status}{m.status==='Finished'?` · ${ch?m.scoreA+'–'+m.scoreB:m.homeScore+'–'+m.awayScore}`:''}</small></div><button className="icon-btn" title="Edit" onClick={()=>setModal({kind:'edit-'+(ch?'challenge':'match'),item:m})}><Pencil size={15}/></button><button className="icon-btn danger-icon" title="Delete" onClick={()=>remove(ch?'challenges':'matches',m.id)}><Trash2 size={15}/></button></div>)}</div></div>}
 
-  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(['approve-result','override-result','reject-result'].includes(kind)){
+  const renderModal=()=>{if(!modal)return null;const kind=modal.kind;const item=modal.item||{};const isEdit=kind.startsWith('edit-');const baseKind=isEdit?kind.slice(5):kind;const submit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);const v=Object.fromEntries(fd.entries());if(['adjust-opening-stats','archive-player','restore-player'].includes(kind)){
+  // Opening stats, archive and restore go through the organiser functions only
+  // (src/playerAdmin.js). Player statistics are never written directly; the
+  // database checks permissions and validity. On success the league data
+  // (players, teams, fixtures) is refreshed quietly.
+  if(playerAdminRef.current)return;
+  const leagueId=activeLeague;
+  const leagueRequest=leagueRequestRef.current;
+  let r,failPrefix,success;
+  if(kind==='adjust-opening-stats'){
+    if(modal.opening?.status!=='ready')return;
+    failPrefix='Could not change opening stats: ';success='Opening stats updated. Official totals have been recalculated.';
+    const pre=openingStatsReasonError(v.reason);if(pre){setToast(failPrefix+pre);return;}
+  }else{
+    const archiving=kind==='archive-player';
+    failPrefix=archiving?'Could not archive player: ':'Could not restore player: ';success=archiving?'Player archived.':'Player restored.';
+    const pre=archiving?archiveReasonError(v.reason):restoreReasonError(v.reason);if(pre){setToast(failPrefix+pre);return;}
+  }
+  playerAdminRef.current=true;
+  setPlayerAdminBusy(true);
+  try{
+    r=kind==='adjust-opening-stats'
+      ?await setOpeningStats(supabase,{playerId:item.id,opening:modal.opening.opening,form:v,reason:v.reason})
+      :kind==='archive-player'?await archivePlayer(supabase,{playerId:item.id,reason:v.reason})
+      :await restorePlayer(supabase,{playerId:item.id,reason:v.reason});
+    if(r.status==='unchanged'){setToast(r.message);return;}
+    if(r.status!=='ok'){setToast(failPrefix+r.message);return;}
+    setModal(null);
+    setToast(success);
+    if(leagueRequestRef.current!==leagueRequest)return;
+    const refreshed=await refreshLeagueQuietly(leagueId,leagueRequest);
+    if(!refreshed&&leagueRequestRef.current===leagueRequest)setToast('Saved, but the page could not refresh. Reload to see the latest players.');
+  }finally{
+    playerAdminRef.current=false;
+    setPlayerAdminBusy(false);
+  }
+  return;
+}
+if(['approve-result','override-result','reject-result'].includes(kind)){
   // Organiser review through organiser_review_match_result (src/resultReview.js).
   // The database decides who may review. After an approval the fixture is
   // Finished and player totals are recalculated on the server, so results and
@@ -1458,8 +1497,9 @@ if(['match','challenge'].includes(baseKind)){
   setToast(isEdit?'Fixture updated':'Fixture created');
 }else if(kind==='edit-player'){
   // Updates the existing Supabase `players` row (matched by its UUID and the active league UUID).
-  // Only the form's editable columns are sent; avatar, form and other columns are left untouched.
-  // Blank number fields keep the player's existing values. React state is updated only after
+  // Only name, team and rank are sent. Statistics are never written here: official totals are
+  // recalculated from opening stats (Adjust opening stats, organiser_set_opening_stats) and
+  // approved results. A blank rank keeps the existing value. React state is updated only after
   // a successful save, using the returned row. On failure the modal stays open.
   if(savingPlayerRef.current)return;
   const name=(v.name||'').trim();
@@ -1474,18 +1514,7 @@ if(['match','challenge'].includes(baseKind)){
   const playerPayload={
     name,
     team_id:team.id,
-    rank:numOr(v.rank,item.rank),
-    played:numOr(v.played,item.played),
-    wins:numOr(v.wins,item.wins),
-    losses:numOr(v.losses,item.losses),
-    frames_won:numOr(v.framesWon,item.framesWon),
-    frames_lost:numOr(v.framesLost,item.framesLost),
-    golden_breaks:numOr(v.goldenBreaks,item.goldenBreaks),
-    run_out_bnf:numOr(v.runOutBnF,item.runOutBnF),
-    dry_breaks:numOr(v.dryBreaks,item.dryBreaks),
-    successful_breaks:numOr(v.successfulBreaks,item.successfulBreaks),
-    pots_made:numOr(v.potsMade,item.potsMade),
-    shots_taken:numOr(v.shotsTaken,item.shotsTaken)
+    rank:numOr(v.rank,item.rank)
   };
 
   savingPlayerRef.current=true;
@@ -1495,7 +1524,7 @@ if(['match','challenge'].includes(baseKind)){
       .update(playerPayload)
       .eq('id',item.id)
       .eq('league_id',leagueId)
-      .select(PLAYER_COLUMNS);
+      .select(playerLoader.columns());
 
     if(error){setToast('Could not update player: '+error.message);return;}
 
@@ -1552,7 +1581,7 @@ if(['match','challenge'].includes(baseKind)){
         name,
         rank:numOr(v.rank,players.length+1)
       })
-      .select(PLAYER_COLUMNS)
+      .select(playerLoader.columns())
       .single();
 
     if(error){setToast('Could not add player: '+error.message);return;}
@@ -1669,7 +1698,7 @@ if(['match','challenge'].includes(baseKind)){
 }else if(['venue','edit-venue'].includes(kind)){const vnu={name:v.name,location:v.location,tables:Number(v.tables||1)};if(isEdit)update('venues',item.id,vnu);else add('venues',vnu);setToast(isEdit?'Venue updated':'Venue added');}setModal(null)};
     const field=(label,name,def='',type='text',opts=null,required=false)=><label className="form-field"><span>{label}</span>{opts?<select name={name} defaultValue={def} required={required}>{opts.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input name={name} type={type} defaultValue={def} required={required}/>}</label>;
     let title='';let fields=[];
-    if(baseKind==='match'||baseKind==='challenge'){const ch=baseKind==='challenge';title=(isEdit?'Edit ':'New ')+(ch?'1v1 fixture':'team fixture');const playerOpts=players.map(p=>({value:p.id,label:p.name})),teamOpts=teams.map(t=>({value:t.id,label:t.name})),venueOpts=fixtureVenueOptions(data.venues);const pick=(cur,fallback)=>isEdit?(cur||''):(cur||fallback);const opts=(list,cur)=>fixtureSelectOptions(list,cur,{isEdit});fields=[field('Date & time','date',isEdit?toDateTimeLocal(item.date):'2026-10-24T18:00','datetime-local',null,true),...(ch?[field('Player A','playerAId',pick(item.playerAId,players[0]?.id),'text',opts(playerOpts,item.playerAId),!isEdit),field('Player B','playerBId',pick(item.playerBId,players[1]?.id),'text',opts(playerOpts,item.playerBId),!isEdit),field('Race to (blank = not set)','raceTo',item.raceTo??'','number')]:[field('Home team','homeId',pick(item.homeId,teams[0]?.id),'text',opts(teamOpts,item.homeId),!isEdit),field('Away team','awayId',pick(item.awayId,teams[1]?.id),'text',opts(teamOpts,item.awayId),!isEdit),field('Race to per game (blank = not set)','raceTo',item.raceTo??'','number'),field('Games count (blank = not set)','gamesCount',item.gamesCount??'','number')]),field('Venue','venueId',pick(item.venueId,venueOpts[0]?.value),'text',opts(venueOpts,item.venueId),!isEdit),field('Table number','table',isEdit?(item.table||''):1,'number'),field('Queue position','queue',isEdit?(item.queue||''):1,'number'),field('Status','status',item.status||'Upcoming','text',(item.status==='Finished'?['Finished']:FIXTURE_STATUSES).map(s=>({value:s,label:s}))),...(ch?[field('Player A score','scoreA',item.scoreA||0,'number'),field('Player B score','scoreB',item.scoreB||0,'number')]:[field('Home score','homeScore',item.homeScore||0,'number'),field('Away score','awayScore',item.awayScore||0,'number')])];}
+    if(baseKind==='match'||baseKind==='challenge'){const ch=baseKind==='challenge';title=(isEdit?'Edit ':'New ')+(ch?'1v1 fixture':'team fixture');const teamOpts=teams.map(t=>({value:t.id,label:t.name})),venueOpts=fixtureVenueOptions(data.venues);const pick=(cur,fallback)=>isEdit?(cur||''):(cur||fallback);const opts=(list,cur)=>fixtureSelectOptions(list,cur,{isEdit});fields=[field('Date & time','date',isEdit?toDateTimeLocal(item.date):'2026-10-24T18:00','datetime-local',null,true),...(ch?[field('Player A','playerAId',pick(item.playerAId,activePlayers(players)[0]?.id),'text',opts(playerOptions(players,item.playerAId),item.playerAId),!isEdit),field('Player B','playerBId',pick(item.playerBId,activePlayers(players)[1]?.id),'text',opts(playerOptions(players,item.playerBId),item.playerBId),!isEdit),field('Race to (blank = not set)','raceTo',item.raceTo??'','number')]:[field('Home team','homeId',pick(item.homeId,teams[0]?.id),'text',opts(teamOpts,item.homeId),!isEdit),field('Away team','awayId',pick(item.awayId,teams[1]?.id),'text',opts(teamOpts,item.awayId),!isEdit),field('Race to per game (blank = not set)','raceTo',item.raceTo??'','number'),field('Games count (blank = not set)','gamesCount',item.gamesCount??'','number')]),field('Venue','venueId',pick(item.venueId,venueOpts[0]?.value),'text',opts(venueOpts,item.venueId),!isEdit),field('Table number','table',isEdit?(item.table||''):1,'number'),field('Queue position','queue',isEdit?(item.queue||''):1,'number'),field('Status','status',item.status||'Upcoming','text',(item.status==='Finished'?['Finished']:FIXTURE_STATUSES).map(s=>({value:s,label:s}))),...(ch?[field('Player A score','scoreA',item.scoreA||0,'number'),field('Player B score','scoreB',item.scoreB||0,'number')]:[field('Home score','homeScore',item.homeScore||0,'number'),field('Away score','awayScore',item.awayScore||0,'number')])];}
     else if(['approve-result','override-result','reject-result'].includes(kind)){const ch=modal.type==='challenge';const fx=modal.fixture||{};
       const home=ch?playerBy(fx.playerAId)?.name||'Player A':teamBy(fx.homeId)?.name||'Home',away=ch?playerBy(fx.playerBId)?.name||'Player B':teamBy(fx.awayId)?.name||'Away';
       const summary=<p className="form-hint" key="summary"><strong>{home} {item.homeScore??0} – {item.awayScore??0} {away}</strong> · {item.statusLabel}</p>;
@@ -1685,19 +1714,32 @@ if(['match','challenge'].includes(baseKind)){
       else{title='Dispute result';fields=[summary,field('Reason for the dispute (at least 3 characters)','reason','','text',null,true),<p className="form-hint" key="sure">A dispute cannot be undone. An organiser reviews disputed results.</p>,<p className="form-hint" key="note">{OPPOSING_SIDE_NOTE}</p>];}}
     else if(kind==='submit-result'){const ch=modal.type==='challenge';const fx=item;title='Submit result';
       if(ch){fields=[field(`${playerBy(fx.playerAId)?.name||'Player A'} frames`,'scoreA','','number',null,true),field(`${playerBy(fx.playerBId)?.name||'Player B'} frames`,'scoreB','','number',null,true)];}
-      else{const rows=resultRows(fx);const pick=list=>[{value:'',label:'— Choose player —'},...list.map(p=>({value:p.id,label:p.name}))];const homeOpts=pick(teamRoster(players,fx.homeId)),awayOpts=pick(teamRoster(players,fx.awayId));const homeName=teamBy(fx.homeId)?.name||'Home',awayName=teamBy(fx.awayId)?.name||'Away';
+      else{const rows=resultRows(fx);const pick=list=>[{value:'',label:'— Choose player —'},...list.map(p=>({value:p.id,label:p.name}))];const homeOpts=pick(teamRoster(activePlayers(players),fx.homeId)),awayOpts=pick(teamRoster(activePlayers(players),fx.awayId));const homeName=teamBy(fx.homeId)?.name||'Home',awayName=teamBy(fx.awayId)?.name||'Away';
         fields=Array.from({length:rows},(_,i)=>[field(`Game ${i+1}: ${homeName} player`,`g${i}_home`,'','text',homeOpts,true),field(`Game ${i+1}: ${awayName} player`,`g${i}_away`,'','text',awayOpts,true),field(`Game ${i+1}: ${homeName} frames`,`g${i}_hf`,'','number',null,true),field(`Game ${i+1}: ${awayName} frames`,`g${i}_af`,'','number',null,true)]).flat();
         if(!fx.gamesCount)fields.push(<div className="form-hint" key="rows"><button type="button" className="secondary-btn" onClick={()=>setModal(md=>({...md,rows:(md.rows||1)+1}))}><Plus size={14}/> Add game</button>{' '}{rows>1&&<button type="button" className="secondary-btn" onClick={e=>{const n=Math.max(1,rows-1);setResultPreview(teamScore(readResultGames(Object.fromEntries(new FormData(e.currentTarget.form).entries()),n)));setModal(md=>({...md,rows:n}))}}><Trash2 size={14}/> Remove last game</button>}</div>);
         fields.push(<p className="form-hint" key="score"><strong>Team score (games won): {homeName} {resultPreview.home} – {resultPreview.away} {awayName}</strong></p>);}
       fields.push(<p className="form-hint" key="race">Race to {fx.raceTo}: the winner of {ch?'the match':'each game'} must reach {fx.raceTo}. Your opponent then confirms or disputes the result, and an organiser approves it.</p>);}
+    else if(kind==='adjust-opening-stats'){const p=playerBy(item.id)||item;const st=modal.opening||{status:'loading'};title=`Adjust opening stats: ${p.name}`;
+      const TOTAL={played:'played',wins:'wins',losses:'losses',frames_won:'framesWon',frames_lost:'framesLost',golden_breaks:'goldenBreaks',run_out_bnf:'runOutBnF',dry_breaks:'dryBreaks',successful_breaks:'successfulBreaks',pots_made:'potsMade',shots_taken:'shotsTaken'};
+      const LABEL={played:'Matches played',wins:'Wins',losses:'Losses',frames_won:'Frames won',frames_lost:'Frames lost',golden_breaks:'Golden breaks',run_out_bnf:'Run out BnF',dry_breaks:'Dry breaks',successful_breaks:'Successful breaks',pots_made:'Pots made',shots_taken:'Shots taken'};
+      if(st.status==='loading')fields=[<p className="form-hint" key="loading">Loading opening stats…</p>];
+      else if(st.status!=='ready')fields=[<p className="form-hint" key="unavailable">{st.message}</p>];
+      else fields=[<p className="form-hint" key="explain">Opening stats are the starting values. Official totals = opening stats + approved results. Only the values you change are sent.</p>,
+        ...OPENING_STAT_KEYS.map(k=>field(`${LABEL[k]} (opening; official total ${p[TOTAL[k]]??0})`,k,st.opening[k],'number')),
+        field('Reason for the change (at least 10 characters)','reason','','text',null,true)];}
+    else if(kind==='archive-player'||kind==='restore-player'){const p=playerBy(item.id)||item;const archiving=kind==='archive-player';title=archiving?`Archive ${p.name}`:`Restore ${p.name}`;
+      fields=[<p className="form-hint" key="effect">{archiving?'Archived players keep their results, statistics and history, but cannot be chosen for new fixtures or result submissions. They are hidden from player lists unless "Show archived" is on.':'The player becomes active again and can be chosen for new fixtures and result submissions.'}</p>,
+        field(archiving?'Reason for archiving (at least 10 characters)':'Reason for restoring (at least 10 characters)','reason','','text',null,true)];}
     else if(kind==='player'){title='Add player';fields=[field('Full name','name','','text',null,true),field('Team','teamId',teams[0]?.id,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Ranking','rank',players.length+1,'number')];}
-    else if(kind==='edit-player'){title='Edit player';fields=[field('Full name','name',item.name,'text',null,true),field('Team','teamId',item.teamId,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Ranking','rank',item.rank,'number'),field('Matches played','played',item.played,'number'),field('Wins','wins',item.wins,'number'),field('Losses','losses',item.losses,'number'),field('Frames won','framesWon',item.framesWon,'number'),field('Frames lost','framesLost',item.framesLost,'number'),field('Golden breaks','goldenBreaks',item.goldenBreaks,'number'),field('Run out BnF','runOutBnF',item.runOutBnF,'number'),field('Dry breaks','dryBreaks',item.dryBreaks,'number'),field('Successful breaks','successfulBreaks',item.successfulBreaks,'number'),field('Pots made','potsMade',item.potsMade,'number'),field('Shots taken','shotsTaken',item.shotsTaken,'number')];}
+    else if(kind==='edit-player'){title='Edit player';fields=[field('Full name','name',item.name,'text',null,true),field('Team','teamId',item.teamId,'text',teams.map(t=>({value:t.id,label:t.name})),true),field('Ranking','rank',item.rank,'number')];}
     else if(kind==='team'){title='Add team';fields=[field('Team name','name','','text',null,true),field('League','leagueId',activeLeague,'text',data.leagues.map(l=>({value:l.id,label:l.name})),true)];}
     else if(kind==='edit-team'){title='Edit team';fields=[field('Team name','name',item.name,'text',null,true),field('League','leagueId',item.leagueId,'text',data.leagues.map(l=>({value:l.id,label:l.name})),true),field('Played','played',item.played,'number'),field('Wins','wins',item.wins,'number'),field('Losses','losses',item.losses,'number'),field('Points','points',item.points,'number')];}
     else if(baseKind==='league'||baseKind==='edit-league'){title=isEdit?'Edit league':'Add league';fields=[field('League name','name',item.name||'','text',null,true),field('Season','season',item.season||'2026 Season')];}
     else if(baseKind==='venue'||baseKind==='edit-venue'){title=isEdit?'Edit venue':'Add venue';fields=[field('Venue name','name',item.name||'','text',null,true),field('Location','location',item.location||''),field('Number of tables','tables',item.tables||4,'number')];}
     const onFormChange=kind==='submit-result'&&modal.type!=='challenge'?e=>{const v=Object.fromEntries(new FormData(e.currentTarget).entries());setResultPreview(teamScore(readResultGames(v,resultRows(item))))}:undefined;
-    return <Modal title={title} onClose={()=>setModal(null)} wide={kind==='edit-player'||kind==='submit-result'}><form className="form-grid" onSubmit={submit} onChange={onFormChange}>{fields}{kind==='edit-player'&&<p className="form-hint">Frame difference and win percentage are calculated automatically from these values.</p>}{kind==='edit-league'&&<p className="form-hint">League edits are temporarily saved on this device only and will be lost on refresh.</p>}{(baseKind==='match'||baseKind==='challenge')&&<p className="form-hint">A fixture is marked Finished when an organiser approves its result. Results can only be submitted once race to is set.</p>}<div className="modal-actions"><button type="button" className="secondary-btn" onClick={()=>setModal(null)}>Cancel</button>{kind==='submit-result'?<button type="submit" className="primary-btn" disabled={submittingResult}><Check size={15}/> {submittingResult?'Submitting…':'Submit result'}</button>
+    return <Modal title={title} onClose={()=>setModal(null)} wide={kind==='edit-player'||kind==='submit-result'||kind==='adjust-opening-stats'}><form className="form-grid" onSubmit={submit} onChange={onFormChange}>{fields}{kind==='edit-player'&&<p className="form-hint">Statistics are recalculated from opening stats and approved results.</p>}{kind==='edit-league'&&<p className="form-hint">League edits are temporarily saved on this device only and will be lost on refresh.</p>}{(baseKind==='match'||baseKind==='challenge')&&<p className="form-hint">A fixture is marked Finished when an organiser approves its result. Results can only be submitted once race to is set.</p>}<div className="modal-actions"><button type="button" className="secondary-btn" onClick={()=>setModal(null)}>Cancel</button>{kind==='submit-result'?<button type="submit" className="primary-btn" disabled={submittingResult}><Check size={15}/> {submittingResult?'Submitting…':'Submit result'}</button>
+      :kind==='adjust-opening-stats'?(modal.opening?.status==='ready'?<button type="submit" className="primary-btn" disabled={playerAdminBusy}><Check size={15}/> {playerAdminBusy?'Saving…':'Save opening stats'}</button>:null)
+      :['archive-player','restore-player'].includes(kind)?<button type="submit" className="primary-btn" disabled={playerAdminBusy}><Check size={15}/> {playerAdminBusy?'Saving…':kind==='archive-player'?'Archive player':'Restore player'}</button>
       :['approve-result','override-result','reject-result'].includes(kind)?<button type="submit" className="primary-btn" disabled={reviewing}><Check size={15}/> {reviewing?'Saving…':kind==='approve-result'?'Yes, approve result':kind==='override-result'?'Approve with override':'Reject result'}</button>
       :['confirm-result','dispute-result'].includes(kind)?<button type="submit" className="primary-btn" disabled={responding}><Check size={15}/> {responding?'Saving…':kind==='confirm-result'?'Yes, confirm result':'Submit dispute'}</button>
       :<button type="submit" className="primary-btn"><Check size={15}/> Save changes</button>}</div></form></Modal>;

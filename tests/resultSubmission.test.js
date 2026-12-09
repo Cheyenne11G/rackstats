@@ -51,6 +51,18 @@ describe('availability of the Submit result action (decision 5)', () => {
     assert.deepEqual(avail(challenge({ date: new Date(now + 3600e3 + 60e3).toISOString() })),
       { show: true, disabled: true, reason: 'Results can be submitted from one hour before the scheduled start.' });
   });
+
+  test('a 1v1 with an archived player is disabled with the database message (step 6); team fixtures and the default are unchanged', () => {
+    const archived = 'A player in this challenge is archived.';
+    assert.deepEqual(avail(challenge(), { archivedPlayerIds: ['a1'] }), { show: true, disabled: true, reason: archived });
+    assert.deepEqual(avail(challenge(), { archivedPlayerIds: ['h1'] }), { show: true, disabled: true, reason: archived });
+    assert.deepEqual(avail(challenge(), { archivedPlayerIds: ['other'] }), { show: true, disabled: false, reason: null });
+    assert.deepEqual(avail(challenge()), { show: true, disabled: false, reason: null });
+    // Team rosters are filtered in the form instead; the action itself stays available.
+    assert.deepEqual(avail(match(), { archivedPlayerIds: ['h1', 'a1'] }), { show: true, disabled: false, reason: null });
+    // Hidden states still win.
+    assert.equal(avail(challenge({ status: 'Finished' }), { archivedPlayerIds: ['a1'] }).show, false);
+  });
 });
 
 describe('race-to rule (mirrors _check_race)', () => {

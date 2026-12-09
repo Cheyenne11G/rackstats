@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010, MIGRATION_0011 } from '../helpers/db.js';
 import { seedIds, addLinkedUser, newChallenge, newMatch, submit1v1, submitTeam, respond, review, correct, approved1v1, game } from '../helpers/results.js';
 import { fetchLeagueResultVersions, fetchResultDetail, fetchPlayerResultLines, groupResultVersions, fixtureResults } from '../../src/results.js';
+import { createPlayerLoader } from '../../src/players.js';
 
 // A PostgREST-shaped client for the read chain used by src/results.js. Each
 // awaited query runs as `user` (ctx.as) and resolves like supabase-js:
@@ -44,11 +45,11 @@ function pgClient(ctx, user) {
   };
 }
 
-// The league queries of loadLeagueData in src/RackStats.jsx (PLAYER_COLUMNS copied from there).
-const PLAYER_COLUMNS = 'id,league_id,name,team_id,rank,played,wins,losses,frames_won,frames_lost,golden_breaks,run_out_bnf,dry_breaks,successful_breaks,pots_made,shots_taken,avatar,form';
-async function loadLeague(client, leagueId) {
+// The league queries of loadLeagueData in src/RackStats.jsx. Players load
+// through the real players loader (src/players.js) for the given environment.
+async function loadLeague(client, leagueId, { appEnv = 'live' } = {}) {
   const results = await Promise.all([
-    client.from('players').select(PLAYER_COLUMNS).eq('league_id', leagueId),
+    createPlayerLoader({ appEnv }).load(client, leagueId),
     client.from('teams').select('*').eq('league_id', leagueId),
     client.from('venues').select('*').eq('league_id', leagueId),
     client.from('matches').select('*').eq('league_id', leagueId),
@@ -193,7 +194,8 @@ describe('Live shape (baseline + 0001, no results workflow)', () => {
         const lines = await fetchPlayerResultLines(client, { leagueId: la, playerId: 'aaaaaaaa-0000-4000-8000-000000000002' });
         assert.equal(lines.status, 'unavailable', `${user}: ${lines.error}`);
 
-        // After every results query failed, the league queries still succeed.
+        // After every results query failed, the league queries still succeed (Live: the players
+        // loader falls back to the base columns because archived_at does not exist).
         const league = await loadLeague(client, la);
         assert.deepEqual(league.map(r => r.error), [null, null, null, null, null], user);
         const [players, teams, , matches] = league;

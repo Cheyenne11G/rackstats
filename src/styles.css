@@ -114,3 +114,9 @@
 .env-staging .sidebar{top:28px}
 .env-staging .topbar{top:28px}
 .env-staging .main-area{padding-top:28px}
+/* Admin › Players header: "Show archived" filter beside Add player (right-aligned, wraps on narrow screens). */
+.admin-head-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-left:auto;min-width:0}
+.filter-toggle{display:inline-flex;flex-shrink:0;align-items:center;gap:6px;border:1px solid #333d35;background:transparent;color:var(--muted);border-radius:20px;padding:6px 11px;font-size:10px;font-weight:600;white-space:nowrap;transition:color .15s,border-color .15s,background .15s}
+.filter-toggle:hover{color:var(--text);border-color:#46524a}
+.filter-toggle.active{color:var(--green);border-color:#9be56466;background:#9be5641a}
+.filter-toggle:focus-visible{outline:2px solid var(--green);outline-offset:2px}

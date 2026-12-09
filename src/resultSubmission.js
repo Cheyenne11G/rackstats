@@ -45,7 +45,10 @@ export function raceError(home, away, raceTo, label) {
 // hour before the start (browser clock; the database has the final say).
 //   fixture: the UI fixture; type: 'challenge' | 'team'
 //   resultsStatus: Step 2 results state status; current: { open, approved }
-export function submissionAvailability({ fixture, type, resultsStatus, current, now = Date.now() }) {
+// archivedPlayerIds (optional, step 6): archived players of the league. A 1v1
+// with an archived player cannot receive a new result (the database refuses
+// it with the same message).
+export function submissionAvailability({ fixture, type, resultsStatus, current, archivedPlayerIds = [], now = Date.now() }) {
   const hidden = { show: false, disabled: true, reason: null };
   if (!fixture || resultsStatus !== 'ready') return hidden;
   if (fixture.status === 'Finished' || current?.open || current?.approved) return hidden;
@@ -53,6 +56,9 @@ export function submissionAvailability({ fixture, type, resultsStatus, current, 
   const sides = isChallenge ? [fixture.playerAId, fixture.playerBId] : [fixture.homeId, fixture.awayId];
   if (!sides[0] || !sides[1] || sides[0] === sides[1]) {
     return { show: true, disabled: true, reason: `This fixture needs two different ${isChallenge ? 'players' : 'teams'} before a result can be submitted.` };
+  }
+  if (isChallenge && sides.some(id => archivedPlayerIds.includes(id))) {
+    return { show: true, disabled: true, reason: 'A player in this challenge is archived.' };
   }
   if (!fixture.raceTo) {
     return { show: true, disabled: true, reason: 'An organiser must set the race-to value before a result can be submitted.' };
