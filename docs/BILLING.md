@@ -71,12 +71,12 @@ The Staging procedure below exercises all three.
 | Event | Result |
 |---|---|
 | First `COMPLETE` | `activated`: the plan is active for 1 month or 1 year |
-| Later `COMPLETE` on the same token | `renewed`: the period is extended, and any scheduled downgrade is applied if the amount matches |
+| Later `COMPLETE` on the same token | `renewed`: the period is extended. A scheduled downgrade is applied when the amount equals the new price. If PayFast still charged the old price, the downgrade stays scheduled for the next renewal. Recurring notifications without `m_payment_id` are matched by token |
 | `FAILED` | `past_due`, with `grace_until` set to the period end plus 7 days. The plan stays usable until then and expires afterwards |
 | No renewal arrives | `renewal_due` for 7 days, then expired. This is computed from the clock, so no scheduler is needed |
 | `CANCELLED`, or the user cancels in the app | The server cancels at PayFast first, then marks the subscription `cancelled`. The plan is kept until the paid period ends, with no grace |
 | **Upgrade** (higher price, or monthly → annual) | A new checkout is paid in full now. When it is verified, the old PayFast subscription is cancelled through the API. There is no proration. A late payment on the old subscription is flagged `superseded_payment` (refund review) and cancelled again |
-| **Downgrade** (cheaper, same interval) | Scheduled: the PayFast amount is updated through the API and the change applies at the next renewal. If PayFast refuses, the schedule is undone |
+| **Downgrade** (cheaper, same interval) | Scheduled: the PayFast amount is updated through the API and the change applies at the next renewal. If PayFast refuses, the previous schedule, which still matches PayFast, is put back |
 | Annual → monthly | Cancel, then subscribe monthly once the year ends |
 
 ## Security summary
@@ -98,4 +98,8 @@ The Staging procedure below exercises all three.
 - **No proration on upgrades.**
 - **Card updates for failed payments:** PayFast's card-update page is used; there is no in-app card form.
 - **Refunds** are handled manually in the PayFast dashboard.
-- **Preview deployments:** Vercel Deployment Protection must allow PayFast to reach `/api/billing/notify`. Use a protection bypass for that path, or test with protection off.
+- **Preview deployments:** Vercel Authentication blocks PayFast's notification, and Vercel has no per-path exception.
+  - The sandbox-only option is `PAYFAST_NOTIFY_PROTECTION_BYPASS`: a dedicated "Protection Bypass for Automation" secret, added only to the signed `notify_url`.
+  - These secrets are project-wide, so revoke it after testing. See `docs/LIVE_LAUNCH.md` E1.
+  - Production needs no bypass, because Production is public.
+- **Request bodies on Vercel:** Vercel's Node helpers read the body before the function runs. `api/_lib/http.js` therefore takes the notification from the parsed `req.body`, rebuilding it in posted order, which is what the signature covers. It refuses repeated fields.

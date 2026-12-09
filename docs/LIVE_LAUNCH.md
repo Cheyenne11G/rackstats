@@ -13,8 +13,8 @@
    - **Data API → Exposed schemas:** `public` and `graphql_public` only. `rackstats_private` must not be listed.
    - **Vercel:**
      - Production serves `main` (`5746dea`).
-     - Preview environment variables point at **Staging**.
      - The production branch is `main`.
+     - From this branch on, `npm run build` builds Previews in **Staging** mode (`VERCEL_ENV=preview`). The Preview-scoped `VITE_` variables must therefore be the Staging ones (see E1), or Preview builds fail. Production builds are unchanged (Live).
 4. **Quiet window.** Pick a quiet time and tell organisers. **No player or league deletions** from 0004 until 0005 is done, and **no archiving** until 0011 is done.
 
 ## Phase A — privilege hardening 🔒 (Live SQL)
@@ -71,13 +71,21 @@ Ask everyone to reload the app.
 ## Phase E — payments 🔒 (Staging first, then Live)
 
 ### E1. Staging and sandbox (approved as routine testing)
-1. Configure Vercel **Preview** environment variables, as listed in `.env.example`:
-   - **Staging** `SUPABASE_URL` and keys;
+1. Configure Vercel **Preview** environment variables (scope: Preview only), as listed in `.env.example`:
+   - the browser app: `VITE_APP_ENV=staging`, `VITE_SUPABASE_PROJECT_REF`, `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` for **Staging**. Preview builds refuse to build otherwise, and refuse the Live project;
+   - the functions: **Staging** `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`;
    - `PAYFAST_MODE=sandbox`;
    - the sandbox merchant ID, key and passphrase.
-2. Allow PayFast to reach the Preview `/api/billing/notify`, which Deployment Protection may block.
+2. Let PayFast's notification through Vercel Authentication **without opening the Preview**:
+   - Under **Settings → Deployment Protection → Protection Bypass for Automation**, create a **new, dedicated** secret named e.g. "PayFast sandbox ITN".
+   - Copy it into the Preview-only variable `PAYFAST_NOTIFY_PROTECTION_BYPASS`.
+   - The server adds it only to the `notify_url` it signs for PayFast. Return and cancel links do not carry it, so the buyer's browser still needs a Vercel login.
+   - It is refused in live mode and on Production.
+   - **Residual risk:** Vercel bypass secrets are project-wide. Anyone holding this one can open any Preview. It is shown only to people who can already open the Preview (in the checkout form) and to PayFast's sandbox. **Revoke it as soon as sandbox testing ends.**
+   - Do not disable protection and do not add a domain exception.
 3. Apply `0012` on **Staging**.
-4. On the Preview URL, run through this list. After each step, check `select * from public.billing_events order by id desc limit 5;` on Staging.
+4. Redeploy the branch, since Preview variables apply to new deployments only. On the Preview, the staging banner should show and sign-in should use the Staging test users.
+5. On the Preview URL, run through this list. After each step, check `select * from public.billing_events order by id desc limit 5;` on Staging.
    - [ ] Player Premium, monthly: the sandbox payment activates the plan and Signature Stats appear.
    - [ ] Annual Player Premium: the price is R499 and the frequency is annual.
    - [ ] Organiser plan with 2 extra leagues: R349, and a limit of 5 leagues.
@@ -87,6 +95,9 @@ Ask everyone to reload the app.
    - [ ] Cancel at the PayFast checkout: "Payment cancelled", nothing granted.
    - [ ] A failed renewal, if the sandbox can simulate one: `past_due`, then grace. **Confirm the `payment_status` value PayFast sends.**
    - [ ] Confirm the API `amount` is in cents: an update to 14900 shows R149.00 at PayFast.
+   - [ ] A renewal ITN: check that it arrives and is `renewed`. The sandbox can trigger a recurring payment from its dashboard. Note whether it carries `m_payment_id`; it is matched by token if not.
+   - [ ] If any notification is refused, the Vercel function log says why: `billing notify rejected <reason>`, with reasons signature / merchant / source / confirmation / currency / amount. It never prints the payload. If the reason is `source`, PayFast sent from an address outside its published hostnames; report it rather than relaxing the check.
+6. When finished, revoke the bypass secret and delete `PAYFAST_NOTIFY_PROTECTION_BYPASS`.
 
 ### E2. Live payments 🔒🔒 (real money)
 1. Get PayFast merchant approval. Set the live passphrase and enable recurring billing and the API.

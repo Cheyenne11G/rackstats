@@ -18,6 +18,8 @@ npm run build
 npm run preview
 ```
 
+`npm run build` builds against Live. On Vercel Preview deployments (`VERCEL_ENV=preview`) it builds against Staging instead (`scripts/build-mode.mjs`), so a Preview never talks to the Live database.
+
 ## Subscriptions, payments and launch
 
 - `docs/BILLING.md`: plans, the PayFast integration, security model and provider setup.
