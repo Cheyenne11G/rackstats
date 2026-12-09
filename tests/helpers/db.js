@@ -34,12 +34,14 @@ export const DOWN_0009 = repoFile('supabase/rollback/0009_down.sql');
 export const DOWN_0010 = repoFile('supabase/rollback/0010_down.sql');
 export const DOWN_0011 = repoFile('supabase/rollback/0011_down.sql');
 export const DOWN_0012 = repoFile('supabase/rollback/0012_down.sql');
+export const MIGRATION_0013 = repoFile('supabase/migrations/0013_audit_log_sequence_privileges.sql');
+export const DOWN_0013 = repoFile('supabase/rollback/0013_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 // Privilege hardening, independent of the result workflow (H1, H3, H4).
 export const HARDENING = [MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
 // The full Live sequence (Phases A, B, D, E) in the approved order.
-export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012];
+export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];
