@@ -198,6 +198,33 @@ export const resultDetailKey = (type, fixtureId, versions) => (versions && versi
 export const fixtureResults = (groups, type, fixtureId) =>
   groups?.[fixtureResultKey(type, fixtureId)] || emptyFixtureResults(type, fixtureId);
 
+// Admin "Awaiting review" list (step 5c). Pure: uses only the results already
+// loaded for the league (no queries). One entry per fixture of this league
+// whose open version is pending, confirmed or disputed; closed versions never
+// appear. What is visible is decided by the database (members see approved
+// versions only, so their list is empty). A version whose fixture is not in the
+// loaded matches/challenges is kept with fixture: null. Order: disputed first,
+// then confirmed, then pending; oldest first within each.
+const REVIEW_ORDER = { disputed: 0, confirmed: 1, pending_confirmation: 2 };
+export function awaitingReview(resultsState, { leagueId, matches = [], challenges = [] } = {}) {
+  if (!resultsState || resultsState.status !== 'ready' || !leagueId || resultsState.leagueId !== leagueId) return [];
+  const fixtures = new Map();
+  for (const m of matches) if (m && m.leagueId === leagueId) fixtures.set(fixtureResultKey('team', m.id), { fixture: m, type: 'team' });
+  for (const c of challenges) if (c && c.leagueId === leagueId) fixtures.set(fixtureResultKey('challenge', c.id), { fixture: c, type: 'challenge' });
+  const out = [];
+  for (const g of Object.values(resultsState.groups || {})) {
+    const version = g.open;
+    if (!version || !isOpenResultStatus(version.status)) continue;
+    if (version.leagueId && version.leagueId !== leagueId) continue;
+    const found = fixtures.get(g.key);
+    out.push({ key: g.key, type: found ? found.type : (g.fixtureType === 'challenge' ? 'challenge' : 'team'),
+      fixture: found ? found.fixture : null, version });
+  }
+  return out.sort((a, b) => REVIEW_ORDER[a.version.status] - REVIEW_ORDER[b.version.status]
+    || String(a.version.createdAt || '').localeCompare(String(b.version.createdAt || ''))
+    || a.key.localeCompare(b.key));
+}
+
 // Detail rows grouped by version id: { [submissionId]: { games, stats, responses } }.
 export function groupResultDetail({ games = [], stats = [], responses = [] }, submissionIds = []) {
   const out = Object.fromEntries(submissionIds.map(id => [id, { games: [], stats: [], responses: [] }]));

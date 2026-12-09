@@ -8,7 +8,7 @@ import {
   VERSION_COLUMNS, GAME_COLUMNS, STATS_COLUMNS, RESPONSE_COLUMNS, LINE_COLUMNS, RESULT_STATUSES,
   resultStatusLabel, isOpenResultStatus, classifyResultError, mapResultVersion, groupResultVersions,
   fixtureResults, fixtureResultKey, groupResultDetail, fetchLeagueResultVersions, fetchResultDetail,
-  fetchPlayerResultLines, createResultsLoader, IDLE_RESULTS, IDLE_RESULT_DETAIL
+  fetchPlayerResultLines, createResultsLoader, awaitingReview, IDLE_RESULTS, IDLE_RESULT_DETAIL
 } from '../src/results.js';
 
 const L = '11111111-1111-4111-8111-111111111111';
@@ -351,5 +351,128 @@ describe('loader: separate state, stale responses ignored, never rejects', () =>
     assert.deepEqual([state.status, state.error], ['error', 'client exploded']);
     const detail = await loader.loadDetail({ leagueId: L, key: 'k', submissionIds: [V(1)] });
     assert.equal(detail.status, 'error');
+  });
+});
+
+describe('Admin "Awaiting review" list (step 5c)', () => {
+  const M2 = 'dddddddd-0000-4000-8000-000000000002';
+  const C2 = 'cccccccc-0000-4000-8000-000000000002';
+  const matches = [{ id: M1, leagueId: L }, { id: M2, leagueId: L }];
+  const challenges = [{ id: C1, leagueId: L }, { id: C2, leagueId: L }];
+  const ready = rows => ({ status: 'ready', leagueId: L, error: null, versions: rows, groups: groupResultVersions(rows.map(mapResultVersion)) });
+  const ids = list => list.map(e => e.version.id);
+
+  test('only open versions (pending, confirmed, disputed); closed versions never appear', () => {
+    for (const status of RESULT_STATUSES) {
+      const list = awaitingReview(ready([versionRow(1, { status })]), { leagueId: L, matches, challenges });
+      assert.equal(list.length, isOpenResultStatus(status) ? 1 : 0, status);
+    }
+    // An approved result with a pending correction: only the correction is listed.
+    const rows = [versionRow(1, { status: 'approved' }),
+      versionRow(2, { status: 'pending_confirmation', created_via: 'organiser_correction', supersedes_id: V(1) })];
+    const list = awaitingReview(ready(rows), { leagueId: L, matches, challenges });
+    assert.deepEqual(ids(list), [V(2)]);
+    assert.equal(list[0].version.isCorrection, true);
+  });
+
+  test('entry shape: fixture, UI type and the open version', () => {
+    const [team] = awaitingReview(ready([versionRow(1, { status: 'confirmed', challenge_id: null, match_id: M1 })]), { leagueId: L, matches, challenges });
+    assert.equal(team.type, 'team');
+    assert.equal(team.fixture, matches[0]);
+    assert.equal(team.key, `match:${M1}`);
+    const [ch] = awaitingReview(ready([versionRow(1, { status: 'disputed' })]), { leagueId: L, matches, challenges });
+    assert.equal(ch.type, 'challenge');
+    assert.equal(ch.fixture, challenges[0]);
+  });
+
+  test('order: disputed, then confirmed, then pending; oldest first within a status', () => {
+    const rows = [
+      versionRow(1, { status: 'pending_confirmation', challenge_id: C1 }),
+      versionRow(2, { status: 'confirmed', challenge_id: C2 }),
+      versionRow(3, { status: 'disputed', challenge_id: null, match_id: M2 }),
+      versionRow(4, { status: 'confirmed', challenge_id: null, match_id: M1 }),
+      versionRow(5, { status: 'disputed', challenge_id: null, match_id: 'dddddddd-0000-4000-8000-000000000003' })];
+    assert.deepEqual(ids(awaitingReview(ready(rows), { leagueId: L, matches, challenges })), [V(3), V(5), V(2), V(4), V(1)]);
+  });
+
+  test('empty unless the loaded results are ready and belong to this league', () => {
+    const rows = [versionRow(1, { status: 'confirmed' })];
+    for (const state of [null, undefined, IDLE_RESULTS, { ...ready(rows), status: 'loading' }, { ...ready(rows), status: 'error' },
+      { ...ready(rows), status: 'unavailable' }, { ...ready(rows), leagueId: L2 }]) {
+      assert.deepEqual(awaitingReview(state, { leagueId: L, matches, challenges }), []);
+    }
+    assert.deepEqual(awaitingReview(ready(rows), { leagueId: '', matches, challenges }), []);
+    assert.deepEqual(awaitingReview(ready(rows)), []);
+  });
+
+  test('an open version whose fixture is not loaded is kept with fixture: null', () => {
+    const rows = [versionRow(1, { status: 'confirmed' })];
+    for (const opts of [{ matches, challenges: [] }, { matches, challenges: [{ id: C1, leagueId: L2 }] },
+      // A team match id never matches a challenge with the same id.
+      { matches: [{ id: C1, leagueId: L }], challenges: [] }]) {
+      const list = awaitingReview(ready(rows), { leagueId: L, ...opts });
+      assert.equal(list.length, 1);
+      assert.equal(list[0].fixture, null);
+      assert.equal(list[0].type, 'challenge');
+      assert.equal(list[0].key, `challenge:${C1}`);
+      assert.equal(list[0].version.id, V(1));
+    }
+    const [team] = awaitingReview(ready([versionRow(1, { status: 'disputed', challenge_id: null, match_id: M1 })]), { leagueId: L });
+    assert.equal(team.fixture, null);
+    assert.equal(team.type, 'team');
+    // Closed versions are still never listed, loaded fixture or not.
+    assert.deepEqual(awaitingReview(ready([versionRow(1, { status: 'approved' })]), { leagueId: L }), []);
+  });
+
+  test('versions from another league are skipped', () => {
+    assert.deepEqual(awaitingReview(ready([versionRow(1, { status: 'confirmed', league_id: L2 })]), { leagueId: L, matches, challenges }), []);
+  });
+
+  test('a member who sees approved versions only gets an empty list', () => {
+    const rows = [versionRow(1, { status: 'approved' }), versionRow(2, { status: 'approved', challenge_id: C2 })];
+    assert.deepEqual(awaitingReview(ready(rows), { leagueId: L, matches, challenges }), []);
+  });
+});
+
+describe('Admin "Awaiting review" panel (src/RackStats.jsx source guard)', () => {
+  const read = async () => (await import('node:fs/promises')).readFile(new URL('../src/RackStats.jsx', import.meta.url), 'utf8');
+  const queueSource = src => {
+    const start = src.indexOf('function AdminReviewQueue(');
+    const end = src.indexOf('function AdminMatches(', start);
+    assert.ok(start > 0 && end > start, 'AdminReviewQueue not found before AdminMatches');
+    return src.slice(start, end);
+  };
+
+  test('first Admin tab with a live count; Matches stays the default tab', async () => {
+    const src = await read();
+    assert.ok(src.includes("const tabs=['Awaiting review','Matches',"));
+    assert.ok(src.includes("useState('Matches')"));
+    assert.ok(src.includes('awaitingReview(resultsState,{leagueId:activeLeague,matches:leagueMatches,challenges:leagueChallenges})'));
+    assert.ok(src.includes('`Awaiting review (${reviewQueue.length})`'));
+    assert.ok(src.includes("{adminTab==='Awaiting review'&&<AdminReviewQueue items={reviewQueue}/>}"));
+  });
+
+  test('the list makes no queries and offers no review actions', async () => {
+    const q = queueSource(await read());
+    for (const banned of ['supabase', '.rpc(', '.from(', 'approveResult', 'overrideApproveResult', 'rejectResult',
+      'respondToMatchResult', 'setModal', "'approve-result'", "'override-result'", "'reject-result'", 'reviewActions',
+      'submitted_by_user_id', 'organiser_reviewed_by', 'reversed_by']) {
+      assert.ok(!q.includes(banned), `AdminReviewQueue contains ${banned}`);
+    }
+    assert.ok(q.includes("openMatch(m,type,'review')"));
+  });
+
+  test('a row without a loaded fixture shows "Fixture not loaded" and cannot open Match details', async () => {
+    const q = queueSource(await read());
+    assert.ok(q.includes("{!m?'Fixture not loaded':"));
+    assert.ok(q.includes("disabled={!m} onClick={()=>{if(m)openMatch(m,type,'review')}}"));
+    assert.ok(q.includes("{m?` · ${fmtFull(m.date)}`:''}"));
+  });
+
+  test('Match details returns to Awaiting review when opened from the list', async () => {
+    const src = await read();
+    assert.ok(src.includes("const openMatch = (m,type,returnTo=null)=>{setSelectedMatch({...m,_type:type||m.type||'team'});setDetailReturn(returnTo);setPage('match-detail')};"));
+    assert.ok(src.includes("detailReturn==='review'?<button className=\"back-link\" onClick={()=>{setAdminTab('Awaiting review');setPage('admin')}}>"));
+    assert.ok(src.includes("onClick={()=>setPage('matches')}><ChevronLeft size={16}/> Back to matches</button>"));
   });
 });
