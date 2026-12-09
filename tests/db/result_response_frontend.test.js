@@ -2,12 +2,12 @@
 // (implementation step 4): src/resultResponses.js calls the real
 // respond_to_match_result / withdraw_match_result the way PostgREST calls an
 // RPC (named arguments, role authenticated with the user's JWT claims), on the
-// Staging shape (0001–0005 + 0007–0010) and the Live shape (0001 only).
+// Staging shape (0001–0005 + 0007–0011) and the Live shape (0001 only).
 // Results are read back through the Step 2 data layer. In-memory PGlite;
 // never touches Supabase.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010 } from '../helpers/db.js';
+import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010, MIGRATION_0011 } from '../helpers/db.js';
 import { seedIds, addLinkedUser, newChallenge, newMatch, submit1v1, submitTeam, approved1v1, correct, game } from '../helpers/results.js';
 import { respondToMatchResult, withdrawMatchResult, UNAVAILABLE_RESPONSE_ERROR, waitingSides } from '../../src/resultResponses.js';
 import { fetchLeagueResultVersions, fetchResultDetail, groupResultVersions, fixtureResults, resultDetailKey } from '../../src/results.js';
@@ -63,9 +63,9 @@ async function seen(ctx, user, league, type, fixtureId) {
 const statusOf = async (ctx, user, league, type, fixtureId, id) =>
   (await seen(ctx, user, league, type, fixtureId)).history.find(v => v.id === id)?.status;
 
-describe('Staging shape (0001–0005 + 0007–0010): confirm, dispute and withdraw', () => {
+describe('Staging shape (0001–0005 + 0007–0011): confirm, dispute and withdraw', () => {
   let db;
-  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010] }); });
+  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010, MIGRATION_0011] }); });
 
   test('the opposing player confirms; everyone involved sees it; the details key changes although the id does not', async () => {
     await inTx(db, async ctx => {

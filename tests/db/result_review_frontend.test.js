@@ -1,13 +1,13 @@
 // Organiser result review from the frontend (implementation step 5b):
 // src/resultReview.js calls the real organiser_review_match_result the way
 // PostgREST calls an RPC (named arguments, role authenticated with the user's
-// JWT claims), on the Staging shape (0001–0005 + 0007–0010) and the Live shape
+// JWT claims), on the Staging shape (0001–0005 + 0007–0011) and the Live shape
 // (baseline + 0001, which still has the old five-argument function). Results,
 // fixtures and players are read back as a league member, the way the app
 // refreshes them. In-memory PGlite; never touches Supabase.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010 } from '../helpers/db.js';
+import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010, MIGRATION_0011 } from '../helpers/db.js';
 import { seedIds, addLinkedUser, newChallenge, submit1v1, respond, approved1v1, correct } from '../helpers/results.js';
 import { approveResult, overrideApproveResult, rejectResult, reviewActions, UNAVAILABLE_REVIEW_ERROR } from '../../src/resultReview.js';
 import { fetchLeagueResultVersions, groupResultVersions, fixtureResults, resultDetailKey, VERSION_COLUMNS } from '../../src/results.js';
@@ -69,9 +69,9 @@ const one = async (ctx, user, table, columns, id) => {
 const fixture = (ctx, user, id) => one(ctx, user, 'challenges', 'id,status,score_a,score_b', id);
 const totals = (ctx, user, id) => one(ctx, user, 'players', 'id,played,wins,losses,frames_won,frames_lost', id);
 
-describe('Staging shape (0001–0005 + 0007–0010): approve, override and reject', () => {
+describe('Staging shape (0001–0005 + 0007–0011): approve, override and reject', () => {
   let db;
-  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010] }); });
+  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010, MIGRATION_0011] }); });
 
   test('approving a confirmed result: Finished with the score, totals updated, status reloads under the same id', async () => {
     await inTx(db, async ctx => {

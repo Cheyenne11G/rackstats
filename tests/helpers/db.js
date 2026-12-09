@@ -20,6 +20,8 @@ export const MIGRATION_0007 = repoFile('supabase/migrations/0007_revoke_elevated
 export const MIGRATION_0008 = repoFile('supabase/migrations/0008_function_privileges.sql');
 export const MIGRATION_0009 = repoFile('supabase/migrations/0009_default_privileges.sql');
 export const MIGRATION_0010 = repoFile('supabase/migrations/0010_players_column_privacy.sql');
+// Players archive visibility (0011): SELECT (archived_at) only; requires 0002 and 0010.
+export const MIGRATION_0011 = repoFile('supabase/migrations/0011_players_archive_visibility.sql');
 export const DOWN_0002 = repoFile('supabase/rollback/0002_down.sql');
 export const DOWN_0003 = repoFile('supabase/rollback/0003_down.sql');
 export const DOWN_0004 = repoFile('supabase/rollback/0004_down.sql');
@@ -28,6 +30,7 @@ export const DOWN_0007 = repoFile('supabase/rollback/0007_down.sql');
 export const DOWN_0008 = repoFile('supabase/rollback/0008_down.sql');
 export const DOWN_0009 = repoFile('supabase/rollback/0009_down.sql');
 export const DOWN_0010 = repoFile('supabase/rollback/0010_down.sql');
+export const DOWN_0011 = repoFile('supabase/rollback/0011_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 // Privilege hardening, independent of the result workflow (H1, H3, H4).

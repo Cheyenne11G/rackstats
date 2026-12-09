@@ -2,11 +2,11 @@
 // arguments built by src/resultSubmission.js are sent to the real
 // public.submit_match_result the way PostgREST calls an RPC (named arguments,
 // as role authenticated with the user's JWT claims), on the Staging shape
-// (0001–0005 + 0007–0010) and the Live shape (0001 only). Results are read
+// (0001–0005 + 0007–0011) and the Live shape (0001 only). Results are read
 // back through the Step 2 data layer. In-memory PGlite; never touches Supabase.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010 } from '../helpers/db.js';
+import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010, MIGRATION_0011 } from '../helpers/db.js';
 import { seedIds, newChallenge, newMatch, fixtureRow } from '../helpers/results.js';
 import { buildResultSubmission, submitMatchResult, UNAVAILABLE_SUBMIT_ERROR } from '../../src/resultSubmission.js';
 import { fetchLeagueResultVersions, fetchResultDetail, groupResultVersions, fixtureResults } from '../../src/results.js';
@@ -62,9 +62,9 @@ async function uiPlayers(ctx, league) {
 const oneVone = (fixture, a, b) => buildResultSubmission({ type: 'challenge', fixture, form: { scoreA: String(a), scoreB: String(b) } }).args;
 const game = (homePlayerId, awayPlayerId, homeFrames, awayFrames) => ({ homePlayerId, awayPlayerId, homeFrames: String(homeFrames), awayFrames: String(awayFrames) });
 
-describe('Staging shape (0001–0005 + 0007–0010): player result submission', () => {
+describe('Staging shape (0001–0005 + 0007–0011): player result submission', () => {
   let db;
-  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010] }); });
+  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010, MIGRATION_0011] }); });
 
   test('1v1: a linked player submits; the pending version is visible to both players and the organiser; the fixture is unchanged', async () => {
     await inTx(db, async ctx => {

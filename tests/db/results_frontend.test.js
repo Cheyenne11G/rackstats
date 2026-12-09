@@ -2,11 +2,11 @@
 // exact queries built by src/results.js run the way PostgREST runs them
 // (SELECT <columns> FROM <table> WHERE … ORDER BY … as role authenticated with
 // the user's JWT claims, under RLS) on the Staging shape (0001–0005 +
-// hardening 0007–0010) and on the Live shape (0001 only).
+// hardening 0007–0011) and on the Live shape (0001 only).
 // In-memory PGlite; never touches Supabase.
 import { describe, test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010 } from '../helpers/db.js';
+import { buildDb, inTx, RESULTS, HARDENING, MIGRATION_0001, MIGRATION_0010, MIGRATION_0011 } from '../helpers/db.js';
 import { seedIds, addLinkedUser, newChallenge, newMatch, submit1v1, submitTeam, respond, review, correct, approved1v1, game } from '../helpers/results.js';
 import { fetchLeagueResultVersions, fetchResultDetail, fetchPlayerResultLines, groupResultVersions, fixtureResults } from '../../src/results.js';
 
@@ -73,9 +73,9 @@ async function scenario(ctx) {
   return { s, c, ch1, ch2, m, v1, v2, v3 };
 }
 
-describe('Staging shape (0001–0005 + 0007–0010): results read by the frontend', () => {
+describe('Staging shape (0001–0005 + 0007–0011): results read by the frontend', () => {
   let db;
-  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010] }); });
+  before(async () => { db = await buildDb({ migrations: [...RESULTS, ...HARDENING, MIGRATION_0010, MIGRATION_0011] }); });
 
   test('each reader gets exactly the versions RLS allows; outsiders get a legitimate empty result', async () => {
     await inTx(db, async ctx => {
