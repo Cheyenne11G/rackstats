@@ -123,13 +123,15 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
    1. `0017_competitions.sql` — **applied on Staging.**
    2. `0019_competition_events_hardening.sql` — **applied on Staging.**
    3. `0018_league_imports.sql` — **applied on Staging.**
-   4. `0020_imported_result_verification.sql` — **not yet applied.**
+   4. `0020_imported_result_verification.sql` — **applied and verified on Staging (2026-12-10).**
 
-   **Staging evidence for 0017 → 0019 → 0018 (recorded 2026-12-10).** RackStats has no migration-history table, so these were verified by read-only database checks on Staging:
+   **Staging evidence for 0017 → 0019 → 0018 → 0020 (recorded 2026-12-10).** RackStats has no migration-history table, so these were verified by read-only database checks on Staging:
    - 0017: `public.competition_events` exists.
    - 0019: `competition_events` gives `service_role` SELECT only (INSERT, UPDATE, DELETE and TRUNCATE blocked), and its triggers `competition_events_no_truncate` and `competition_events_no_update` exist.
-   - 0018: `public.league_documents`, `public.league_imports` and `public.league_import_results` exist; the `league-documents` Storage bucket exists and is private. Both import tables still grant `service_role` SELECT, INSERT, UPDATE, DELETE and TRUNCATE, and have their `no_change` triggers but no no-TRUNCATE triggers yet; 0020 closes both gaps (service_role read-only, TRUNCATE blocked).
-   - Two historical 1v1 results imported into Test League A are stored as Unverified (A 3–1 B on 2026-12-01; B 2–4 A on 2026-12-02); 0020 does not change them.
+   - 0018: `public.league_documents`, `public.league_imports` and `public.league_import_results` exist; the `league-documents` Storage bucket exists and is private. Before 0020, both import tables granted `service_role` SELECT, INSERT, UPDATE, DELETE and TRUNCATE, and had their `no_change` triggers but no no-TRUNCATE triggers.
+   - Two historical 1v1 results were imported into Test League A as Unverified (A 3–1 B on 2026-12-01; B 2–4 A on 2026-12-02); 0020 did not change them.
+   - 0020: applied in one run, without errors. `supabase/checks/verify_0020.sql` → **all 34 checks OK** (decisions table with RLS on and no API access; `service_role` read-only on `league_imports`, `league_import_results` and `league_import_result_actions`; no-TRUNCATE and self-override triggers present; both constraints present; `import_apply` matching fix live; every function's grants as intended; `my_import_submissions` SECURITY DEFINER, empty search_path, callable by signed-in users only). Additional checks immediately after applying: **2** `no_change` triggers on the import tables, **2** imported results, **0** decision records, **0** `organiser_import` result versions.
+   - Phase E0b imported-result verification (2026-12-10): both historical imports were submitted for verification with the correct race-to values (3 for A 3–1 B; 4 for B 2–4 A), confirmed by both players and approved by an organiser. The 1v1 League table includes both results. Team played, wins, losses and points were unchanged, and team frame differences matched the database breakdown (opening statistics plus approved team games), with approved 1v1 results excluded.
 
    Then redeploy the Preview.
 2. Every verification result must match. If one does not, stop and report it.
