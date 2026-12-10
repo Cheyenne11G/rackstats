@@ -169,6 +169,14 @@ describe('which review actions a version offers (step 5b)', () => {
     assert.deepEqual(reviewActions(undefined, { canReview: true }), []);
     assert.ok(!reviewActions({ status: 'confirmed' }, { canReview: true }).includes('override'));
   });
+
+  test('an imported result the reader submitted: no override (the database refuses it); reject and normal approval stay', () => {
+    assert.deepEqual(reviewActions({ status: 'disputed' }, { canReview: true, ownImport: true }), ['reject']);
+    assert.deepEqual(reviewActions({ status: 'pending_confirmation' }, { canReview: true, ownImport: true }), ['reject']);
+    assert.deepEqual(reviewActions({ status: 'confirmed' }, { canReview: true, ownImport: true }), ['approve', 'reject']);
+    assert.deepEqual(reviewActions({ status: 'disputed' }, { canReview: true, ownImport: false }), ['override', 'reject']);
+    assert.deepEqual(reviewActions({ status: 'disputed' }, { canReview: false, ownImport: true }), []);
+  });
 });
 
 describe('Match details review controls (src/RackStats.jsx source guard)', () => {
@@ -176,7 +184,10 @@ describe('Match details review controls (src/RackStats.jsx source guard)', () =>
 
   test('review actions are gated by the owner/organiser check and wired to the three wrappers', async () => {
     const src = await read();
-    assert.ok(src.includes('reviewActions(v,{canReview:canManageFixtures(currentRole)})'));
+    assert.ok(src.includes('reviewActions(v,{canReview:canManageFixtures(currentRole),ownImport})'));
+    assert.ok(src.includes('const ownImport=v.isImport&&myImportSubs.has(v.id);'));
+    assert.ok(src.includes('{ownImport&&v.status!==\'confirmed\'&&<small>{OWN_IMPORT_OVERRIDE_NOTE}</small>}'));
+    assert.ok(src.includes('loadMyImportSubmissions(supabase,activeLeague)'), 'own import versions come from the 0020 function, not account ids');
     for (const needed of ["'approve-result'", "'override-result'", "'reject-result'", 'approveResult(supabase',
       'overrideApproveResult(supabase', 'rejectResult(supabase', 'reviewReasonError(', 'reviewingRef.current',
       'refreshLeagueQuietly(leagueId,leagueRequest)', 'resultsLoader.loadLeague(leagueId,{quiet:true})']) {

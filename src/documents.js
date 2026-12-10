@@ -58,14 +58,9 @@ export async function listDocuments(client, leagueId) {
 }
 
 export async function listImports(client, leagueId) {
-  const [imports, results] = await Promise.all([
-    client.from('league_imports').select('id,kind,source,document_id,summary,created_at').eq('league_id', leagueId).order('created_at', { ascending: false }).limit(100),
-    client.from('league_import_results').select('id,import_id,fixture_type,challenge_id,match_id,home_name,away_name,played_on,home_score,away_score,status,created_at')
-      .eq('league_id', leagueId).order('created_at', { ascending: false }).limit(500)
-  ]);
+  const imports = await client.from('league_imports').select('id,kind,source,document_id,summary,created_at').eq('league_id', leagueId).order('created_at', { ascending: false }).limit(100);
   if (imports.error) return { ok: false, error: msg(imports.error, 'Import history could not be loaded.') };
-  if (results.error) return { ok: false, error: msg(results.error, 'Imported results could not be loaded.') };
-  return { ok: true, imports: imports.data ?? [], results: results.data ?? [] };
+  return { ok: true, imports: imports.data ?? [] };
 }
 
 // { ok: true, summary } | { ok: false, error }

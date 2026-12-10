@@ -113,6 +113,7 @@ export function mapResultVersion(row) {
     awayScore: int(row.away_score),
     createdVia: row.created_via || 'player',
     isCorrection: row.created_via === 'organiser_correction',
+    isImport: row.created_via === 'organiser_import',
     supersedesId: row.supersedes_id || null,
     requiredSides: Array.isArray(row.required_sides) ? row.required_sides : [],
     submittedByPlayerId: row.submitted_by_player_id || null,

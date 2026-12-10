@@ -229,16 +229,36 @@ describe('src/RackStats.jsx source guards (step 6)', () => {
   const STAT_COLUMNS = ['played', 'wins', 'losses', 'frames_won', 'frames_lost', 'golden_breaks', 'run_out_bnf', 'dry_breaks',
     'successful_breaks', 'pots_made', 'shots_taken'];
 
-  test('Edit player sends only name, team and rank; no player statistics are written anywhere', async () => {
+  test('Edit player sends only name and team; no rank or player statistics are written anywhere', async () => {
     const src = await read();
     const start = src.indexOf("}else if(kind==='edit-player'){");
     const handler = src.slice(start, src.indexOf("}else if(kind==='player'){", start));
-    assert.ok(start > 0 && handler.includes('const playerPayload={\n    name,\n    team_id:team.id,\n    rank:numOr(v.rank,item.rank)\n  };'));
+    assert.ok(start > 0 && handler.includes('const playerPayload={\n    name,\n    team_id:team.teamId\n  };'));
     for (const c of STAT_COLUMNS) assert.ok(!handler.includes(`${c}:`), `edit-player payload contains ${c}`);
-    assert.ok(src.includes("field('Ranking','rank',item.rank,'number')];}"), 'edit-player form ends at Ranking');
+    // Rank is no longer hand-entered: no Ranking field, no rank written, no stored rank shown.
+    assert.ok(!src.includes("field('Ranking'"), 'no Ranking field');
+    assert.ok(!/\brank:/.test(src.slice(src.indexOf("}else if(kind==='edit-player'){"), src.indexOf("}else if(kind==='edit-player'){") + 4000)), 'no rank in player writes');
+    assert.ok(!src.includes('p.rank'), 'the stale stored rank is never displayed');
+    assert.ok(src.includes('const oneVOneRank = id=>{const r=playerTable?.find(x=>x.playerId===id);return r&&r.played>0?r.position:null;};'));
     // The only players writes are Add (insert) and Edit (update with playerPayload).
     assert.equal(src.split(".from('players')").length - 1, 2);
     assert.ok(!/\.from\('players'\)[\s\S]{0,80}\.update\(\{/.test(src));
+  });
+
+  test('Add and Edit player allow No team; a chosen team must belong to the league; rosters follow the saved team', async () => {
+    const src = await read();
+    const edit = src.slice(src.indexOf("}else if(kind==='edit-player'){"), src.indexOf("}else if(kind==='player'){"));
+    const add = src.slice(src.indexOf("}else if(kind==='player'){"), src.indexOf("}else if(kind==='player'){") + 3000);
+    for (const [h, verb] of [[edit, 'update'], [add, 'add']]) {
+      assert.ok(h.includes('const team=resolvePlayerTeam(v.teamId,teams);'), verb);
+      assert.ok(h.includes(`if(!team.ok){setToast('Could not ${verb} player: choose a team in this league, or No team.');return;}`), verb);
+      assert.ok(h.includes('team_id:team.teamId'), verb);
+    }
+    // Rosters: the edited player leaves every other team (and joins none when No team); Add joins only the saved team.
+    assert.ok(edit.includes('return t.id===savedPlayer.teamId?{...t,players:[...others,savedPlayer.id]}:{...t,players:others};'));
+    assert.ok(add.includes('teams:d.teams.map(t=>t.id===savedPlayer.teamId'));
+    assert.ok(src.includes("field('Team','teamId',teams[0]?.id||'','text',[NO_TEAM_OPTION,...teams.map(t=>({value:t.id,label:t.name}))])];}"), 'Add: No team offered, not required');
+    assert.ok(src.includes("field('Team','teamId',item.teamId||'','text',[NO_TEAM_OPTION,...teams.map(t=>({value:t.id,label:t.name}))])];}"), 'Edit: current team or No team');
   });
 
   test('opening stats, archive and restore use the RPC wrappers, require a reason and refresh on success', async () => {
@@ -267,16 +287,17 @@ describe('src/RackStats.jsx source guards (step 6)', () => {
     assert.ok(src.includes('teamRoster(activePlayers(players),fx.homeId)') && src.includes('teamRoster(activePlayers(players),fx.awayId)'));
     assert.ok(!src.includes('teamRoster(players,'));
     assert.ok(src.includes('archivedPlayerIds:archivedIds'));
-    assert.ok(src.includes('<Stat label="Players" value={activePlayers(players).filter('));
+    assert.ok(src.includes('<Stat label="Players" value={activePlayers(leaguePlayers(players,activeLeague,teams)).length}'));
     assert.ok(src.includes('{(t.players||[]).filter(id=>!archivedIds.includes(id)).length} rostered players'));
-    assert.equal(src.split('visiblePlayers(players,{showArchived})').length - 1, 3, 'directory (count + grid) and Admin › Players');
+    assert.equal(src.split('visiblePlayers(leaguePlayers(players,activeLeague,teams),{showArchived})').length - 1, 3, 'directory (count + grid) and Admin › Players: every player of the league, with or without a team');
+    assert.ok(!src.includes('teams.some(t=>t.id===p.teamId)'), 'no team-assignment filter');
     assert.ok(src.includes("const [showArchived,setShowArchived] = useState(false);"));
   });
 
   test('history keeps archived players: league rosters and team frame totals use every player', async () => {
     const src = await read();
     assert.ok(src.includes('players:players.filter(player=>player.teamId===row.id).map(player=>player.id),'));
-    assert.ok(src.includes('frameWon:players.filter(p=>p.teamId===t.id).reduce((s,p)=>s+p.framesWon,0)'));
+    assert.ok(src.includes('teamStandings(teams,players,approvedOneVOne,sortMode)'), 'team frames use every player (src/standings.js), minus approved 1v1 frames');
     assert.ok(src.includes('const playerBy = id=>data.players.find(p=>p.id===id);'));
     // The existing Edit profile button is unchanged.
     assert.ok(src.includes("<button className=\"secondary-btn\" onClick={()=>setModal({kind:'edit-player',item:p})}><Pencil size={15}/> Edit profile</button>"));

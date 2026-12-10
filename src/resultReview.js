@@ -50,13 +50,15 @@ export function buildReviewArgs({ submissionId, action, reason }) {
 // Which review actions a version offers to someone who may review (owner or
 // organiser in the UI). The database still decides: participants (D5) and a
 // correction's author (D11) are refused there. Override is never offered for
-// a confirmed result (a normal approval covers it).
-export function reviewActions(version, { canReview = false } = {}) {
+// a confirmed result (a normal approval covers it), nor for an imported result
+// the reader submitted (ownImport): the database refuses that override (0020).
+export function reviewActions(version, { canReview = false, ownImport = false } = {}) {
   if (!canReview || !version) return [];
   if (version.status === 'confirmed') return ['approve', 'reject'];
-  if (version.status === 'pending_confirmation' || version.status === 'disputed') return ['override', 'reject'];
+  if (version.status === 'pending_confirmation' || version.status === 'disputed') return ownImport ? ['reject'] : ['override', 'reject'];
   return [];
 }
+export const OWN_IMPORT_OVERRIDE_NOTE = 'You submitted this imported result, so another owner or organiser must approve it with an override.';
 
 export const REVIEW_PARTICIPANT_NOTE = 'You cannot review a fixture you took part in; the server checks this.';
 

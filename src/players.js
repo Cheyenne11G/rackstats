@@ -22,6 +22,7 @@ export const ARCHIVE_COLUMN_MISSING_ON_STAGING =
 export function mapPlayerRow(row) {
   return {
     id: row.id,
+    leagueId: row.league_id || '',
     name: row.name || '',
     teamId: row.team_id || '',
     rank: Number(row.rank) || 0,
@@ -43,6 +44,22 @@ export function mapPlayerRow(row) {
 }
 
 export const isArchived = p => !!p?.archivedAt;
+
+// Team choice in Add / Edit player. '' means "No team" (team_id null: a 1v1
+// player); anything else must be a saved team of this league.
+export const NO_TEAM_OPTION = Object.freeze({ value: '', label: 'No team' });
+const TEAM_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function resolvePlayerTeam(teamId, leagueTeams = []) {
+  if (teamId === undefined || teamId === null || teamId === '') return { ok: true, teamId: null };
+  const team = leagueTeams.find(t => t.id === teamId);
+  return team && TEAM_UUID.test(String(team.id)) ? { ok: true, teamId: team.id } : { ok: false };
+}
+
+// Players of one league, with or without a team. Loaded players carry their
+// leagueId; the built-in sample data has none, so a sample player belongs to
+// a league through its team.
+export const leaguePlayers = (players, leagueId, leagueTeams = []) =>
+  (players || []).filter(p => (p.leagueId ? p.leagueId === leagueId : leagueTeams.some(t => t.id === p.teamId)));
 export const activePlayers = (players = []) => players.filter(p => !isArchived(p));
 // What a player list shows: active players, or everyone with "Show archived".
 export const visiblePlayers = (players = [], { showArchived = false } = {}) =>

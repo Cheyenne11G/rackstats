@@ -48,13 +48,19 @@ export const MIGRATION_0018 = repoFile('supabase/migrations/0018_league_imports.
 export const DOWN_0018 = repoFile('supabase/rollback/0018_down.sql');
 export const MIGRATION_0019 = repoFile('supabase/migrations/0019_competition_events_hardening.sql');
 export const DOWN_0019 = repoFile('supabase/rollback/0019_down.sql');
+export const MIGRATION_0020 = repoFile('supabase/migrations/0020_imported_result_verification.sql');
+export const DOWN_0020 = repoFile('supabase/rollback/0020_down.sql');
+// PROPOSED (not in LIVE_SEQUENCE until approved): import history outlives its league / fixture / account.
+export const MIGRATION_0021 = repoFile('supabase/migrations/0021_import_history_retention.sql');
+export const DOWN_0021 = repoFile('supabase/rollback/0021_down.sql');
 // The result workflow, in order (requires 0001 first).
 export const RESULTS = [MIGRATION_0001, MIGRATION_0002, MIGRATION_0003, MIGRATION_0004, MIGRATION_0005];
 // Privilege hardening, independent of the result workflow (H1, H3, H4).
 export const HARDENING = [MIGRATION_0007, MIGRATION_0008, MIGRATION_0009];
 // The full Live sequence (Phases A, B, D, E) in the approved order. 0019 fixes
-// 0017 and is applied straight after it, before 0018 (docs/LIVE_LAUNCH.md).
-export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017, MIGRATION_0019, MIGRATION_0018];
+// 0017 and is applied straight after it, before 0018; 0020 follows 0018
+// (docs/LIVE_LAUNCH.md).
+export const LIVE_SEQUENCE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017, MIGRATION_0019, MIGRATION_0018, MIGRATION_0020];
 export const SEED = repoFile('supabase/seed/staging_seed.sql');
 
 export const TEST_USERS = ['owner', 'organiser', 'player.a', 'player.b', 'outsider'];

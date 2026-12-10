@@ -112,7 +112,7 @@ describe('statuses, mapping and grouping', () => {
   test('a version row maps to the UI shape (1v1 and team)', () => {
     const v = mapResultVersion(versionRow(1, { status: 'reversed', reversed_at: '2026-12-03T00:00:00Z', reversal_reason: 'Wrong fixture' }));
     assert.deepEqual(v, { id: V(1), leagueId: L, fixtureType: 'challenge', fixtureId: C1, status: 'reversed', statusLabel: 'Reversed',
-      homeScore: 5, awayScore: 3, createdVia: 'player', isCorrection: false, supersedesId: null, requiredSides: ['away'],
+      homeScore: 5, awayScore: 3, createdVia: 'player', isCorrection: false, isImport: false, supersedesId: null, requiredSides: ['away'],
       submittedByPlayerId: P1, createdAt: '2026-12-01T10:00:00Z', updatedAt: null, reviewedAt: null, reviewReason: null, overrideReason: null,
       reversedAt: '2026-12-03T00:00:00Z', reversalReason: 'Wrong fixture' });
     const t = mapResultVersion(versionRow(2, { challenge_id: null, match_id: M1, created_via: 'organiser_correction',

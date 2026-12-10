@@ -2,6 +2,19 @@
 
 **Nothing in this file has been run against Live.** Every step marked 🔒 needs the owner's explicit approval at the time it is run. Run SQL in the Supabase **SQL Editor** of the named project, pasting **one whole file** per run. Every migration runs as a single transaction and aborts with `ABORTED … Nothing was changed.` if its guard fails. On any error: stop, change nothing else, and report the message.
 
+## Migration order (the only order; details in each phase)
+| Step | File | Phase | Condition |
+|---|---|---|---|
+| 1–3 | 0007, 0008, 0009 | A | — |
+| 4–12 | 0001, 0002, 0003, 0004, 0005, 0012, 0013, 0014, 0015 | B | 0005 immediately after 0004 |
+| 13 | frontend deploy | C | — |
+| 14–16 | 0010, 0011, 0016 | D | 0011 immediately after 0010; 0016 only after the E0 checks pass |
+| 17–20 | 0017, 0019, 0018, 0020 | D | only after every E0b check passes on Staging; skip all four otherwise |
+
+**Deferred: `0021_import_history_retention.sql`.** It is excluded from this launch order and has not been applied to Staging or Live. Do not apply it as part of the launch. Until a later decision:
+- **A league with any import history cannot be deleted.** The delete is refused ("Import history is append-only."), and nothing is changed. Deleting a fixture that an imported result was matched to, or an account that ran an import, is refused the same way.
+- **There is no automatic Storage cleanup.** When league deletion with import history is supported later, the league's uploaded documents may stay in the private `league-documents` bucket and have to be removed by hand in Storage.
+
 ## Before you start (read-only)
 1. **Backup.** Take a fresh `pg_dump -Fc` of Live, as done on 2026-12-09, and keep it outside the repository.
    - The Free plan has no managed backups or PITR.
@@ -60,25 +73,34 @@ Checks on https://rackstats.vercel.app:
 - The Membership page shows your plan and prices.
 - **Subscribe** shows "Payments are not available yet". This is expected: Production has no billing variables yet.
 
-## Phase D — player privacy 🔒 (Live SQL)
+## Phase D — player privacy and organiser tools 🔒 (Live SQL)
+### Steps 14–16: player privacy and profile pictures
 14. `0010_players_column_privacy.sql`
 15. `0011_players_archive_visibility.sql` (**immediately** after 0010)
 16. `0016_account_avatars.sql` (profile pictures), **only after the Staging picture checks in E0 have passed**. It refuses to run before 0010. Until it is applied, the app shows initials and hides the picture controls.
-Steps 17–19 run **in this order, and only after every Phase E0b check has passed on Staging**. If any E0b check fails, skip all three; nothing else depends on them.
-17. `0017_competitions.sql`: fixture generator (competitions).
-18. `0019_competition_events_hardening.sql`, **immediately** after 0017: the competition audit log becomes read-only for the server key (service_role) and cannot be truncated, like the other audit logs. It changes nothing else.
-   Check: `select has_table_privilege('service_role', 'public.competition_events', 'SELECT') as can_read, has_table_privilege('service_role', 'public.competition_events', 'INSERT,UPDATE,DELETE,TRUNCATE') as can_change, (select count(*) from pg_trigger where tgname = 'competition_events_no_truncate') as truncate_trigger;` → `true`, `false`, `1`.
-19. `0018_league_imports.sql`: imports and documents (requires 0017).
-   Check: `select id, public from storage.buckets where id = 'league-documents';` → private. Then, as an organiser on https://rackstats.vercel.app, open Fixture generator and Import & documents for a test league (no publishing on a real league).
 
-Until steps 17–19 are applied, the generator and import pages say they are not available yet; nothing else is affected.
-
-Checks:
+Checks after steps 14–16:
 - Players load.
 - Archive and restore work.
 - The browser network tab shows no `email` in player responses.
 
 Ask everyone to reload the app.
+
+### Steps 17–20: fixture generator, imports and imported-result verification
+Run **in this order, and only after every Phase E0b check has passed on Staging**. If any E0b check fails, skip all four; nothing else depends on them. Until they are applied, the generator and import pages say they are not available yet; without step 20, imported results are listed read-only ("Verifying imported results is not available on this server yet.").
+
+17. `0017_competitions.sql`: fixture generator (competitions).
+18. `0019_competition_events_hardening.sql`, **immediately** after 0017: the competition audit log becomes read-only for the server key (service_role) and cannot be truncated.
+19. `0018_league_imports.sql`: imports and documents (requires 0017).
+20. `0020_imported_result_verification.sql`, **after 0018** (it refuses to run without it): link, submit for verification (both players confirm, an organiser approves; the organiser who submitted an import cannot override-approve it) or dismiss imported historical 1v1 results. It also makes 0018's import history read-only for the server key and blocks its TRUNCATE, and links an imported result to a fixture automatically only when exactly one matches.
+
+Verification for steps 17–20 (read-only; the same checks are used on Staging in E0b):
+- After 18: `select has_table_privilege('service_role', 'public.competition_events', 'SELECT') as can_read, has_table_privilege('service_role', 'public.competition_events', 'INSERT,UPDATE,DELETE,TRUNCATE') as can_change, (select count(*) from pg_trigger where tgname = 'competition_events_no_truncate') as truncate_trigger;` → `true`, `false`, `1`.
+- After 19: `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'league-documents';` → private, 10485760, PDF/CSV. `select policyname, cmd from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats documents:%';` → 3 rows (SELECT, INSERT, DELETE).
+- After 20: run the whole of `supabase/checks/verify_0020.sql` (never errors) → **every row `OK`**.
+- Then, as an organiser on https://rackstats.vercel.app, open Fixture generator and Import & documents for a test league (no publishing on a real league).
+
+What 17–20 change in existing objects: 0017 and 0018 add their own tables only; 0019 changes only grants on 0017's audit table. 0020 changes, narrowly: service_role grants and TRUNCATE triggers on 0018's two import-history tables; `match_result_submissions.created_via` may also be `organiser_import` (constraint replaced, one constraint and one trigger added); `import_apply` is replaced (matching fix only). The result-workflow functions are unchanged.
 
 ## Phase E0 — My Game, Organiser Hub and profile pictures on Staging (before Live)
 1. On **Staging**, apply `0015_my_game_and_organiser_hub.sql`, then `0016_account_avatars.sql`, one run per file. Redeploy the Preview.
@@ -95,15 +117,22 @@ Ask everyone to reload the app.
    - [ ] Storage → avatars in the dashboard: after removing, no leftover objects (or only the current one).
 4. **Do not apply 0016 on Live unless every check above passes.** If one fails, report it; 0016 can be rolled back with `0016_down.sql` once the bucket is empty.
 
-## Phase E0b — Fixture generator and imports on Staging (must pass before Live steps 17–19)
+## Phase E0b — Fixture generator and imports on Staging (must pass before Live steps 17–20)
 See `docs/ORGANISER_TOOLS.md` for how the tools work.
-1. On **Staging**, after 0016, apply in this order, one run per file (the same order as Live steps 17–19):
-   1. `0017_competitions.sql` (applied on Staging 2026-12-10).
-   2. `0019_competition_events_hardening.sql`. Check: the query under Live step 18 → `true`, `false`, `1`.
-   3. `0018_league_imports.sql`.
+1. On **Staging**, after 0016, apply the same four files in the same order as Live steps 17–20, one run per file, running each step's verification (Phase D, "Verification for steps 17–20") before the next file:
+   1. `0017_competitions.sql` — **applied on Staging.**
+   2. `0019_competition_events_hardening.sql` — **applied on Staging.**
+   3. `0018_league_imports.sql` — **applied on Staging.**
+   4. `0020_imported_result_verification.sql` — **not yet applied.**
+
+   **Staging evidence for 0017 → 0019 → 0018 (recorded 2026-12-10).** RackStats has no migration-history table, so these were verified by read-only database checks on Staging:
+   - 0017: `public.competition_events` exists.
+   - 0019: `competition_events` gives `service_role` SELECT only (INSERT, UPDATE, DELETE and TRUNCATE blocked), and its triggers `competition_events_no_truncate` and `competition_events_no_update` exist.
+   - 0018: `public.league_documents`, `public.league_imports` and `public.league_import_results` exist; the `league-documents` Storage bucket exists and is private. Both import tables still grant `service_role` SELECT, INSERT, UPDATE, DELETE and TRUNCATE, and have their `no_change` triggers but no no-TRUNCATE triggers yet; 0020 closes both gaps (service_role read-only, TRUNCATE blocked).
+   - Two historical 1v1 results imported into Test League A are stored as Unverified (A 3–1 B on 2026-12-01; B 2–4 A on 2026-12-02); 0020 does not change them.
 
    Then redeploy the Preview.
-2. Check (read-only): `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'league-documents';` → private, 10485760, PDF/CSV. `select policyname, cmd from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats documents:%';` → 3 rows (SELECT, INSERT, DELETE).
+2. Every verification result must match. If one does not, stop and report it.
 3. As **owner** of League A on the Preview (Organiser Hub → League A → Fixture generator):
    - [ ] Round-robin, 5 players: preview shows byes and 10 matches; **Save draft** creates no fixtures (Matches page unchanged); **Publish** creates 10.
    - [ ] Knockout, 4 linked players with third place: publish creates 2 semi-finals only. Submit, confirm and approve one semi-final: the winner appears in the final only after approval; a disputed or rejected result moves nobody.
@@ -116,7 +145,20 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
    - [ ] Historical results CSV: listed under History as **Unverified**; the fixtures, results and League table do not change.
    - [ ] PDF fixture list: lines are read, unclear lines are listed separately, import creates a draft. A renamed non-PDF file is refused.
    - [ ] Documents: open (link expires after a minute), replace, remove. As **organiser** of League B (outsider): League A's documents are not listed and cannot be opened.
-5. Live: included in the launch (owner decision, 2026-12-10) as Phase D steps 17–19, **only if every check above passes**. If any check fails, launch without them and add them later; nothing else depends on them. They change no existing table, policy or grant (0019 changes only grants on 0017's own audit table).
+5. Imported-result verification (0020), League table and players:
+   - [ ] Imported result with no fixture → **Submit for verification** with race-to (e.g. 3–1 → 3): a past-dated fixture is created; the result shows "Awaiting both players"; the League table does not change.
+   - [ ] As **player.a** and **player.b**: each confirms; then the **owner** approves (Manage league → Awaiting review): the result shows Verified and the 1v1 League table and player totals change.
+   - [ ] Dispute (player.b disputes): the **submitting organiser's** override is refused ("another owner or organiser must approve it"); the **owner's** override with a reason works and appears in the audit history.
+   - [ ] **Link fixture** for a result between players with a past fixture: only fixtures between the same two players are offered; "B 2–4 A" is stored as A 4 – B 2.
+   - [ ] A linked fixture with no race-to: Submit asks for the race-to and sets only that fixture's race-to.
+   - [ ] As the **submitting organiser**, a disputed imported result shows Reject but no "Approve with override", with the note that another owner or organiser must approve it.
+   - [ ] An imported draw (e.g. 2–2): shows only Dismiss, with the note that a draw cannot be verified.
+   - [ ] After Submit for verification, Manage league → Awaiting review shows the new result without reloading the page.
+   - [ ] **Dismiss**: the dialog says it is final and cannot be undone; a reason of 10+ characters is required; the row shows Dismissed and has no actions.
+   - [ ] Team historical results: listed, no actions ("read-only for now").
+   - [ ] League table: **Players (1v1)** and **Teams** tabs; 1v1 counts approved results only (1 point per win); team played/wins/losses/points unchanged; team frame difference subtracts the players' approved 1v1 results (opening statistics are not separated). Ranks show "1v1 #n" only for players with an approved 1v1 result.
+   - [ ] Players without a team: Add player with **No team** works; Edit player can set No team; they appear in Players and Admin › Players; team rosters and the team table do not change.
+6. Live: included in the launch (owner decision, 2026-12-10) as Phase D steps 17–20, **only if every check above passes**. If any check fails, launch without them and add them later; nothing else depends on them.
 
 ## Phase E — payments 🔒 (Staging first, then Live)
 
@@ -172,7 +214,11 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
   - `0011_down` must run before `0010_down`.
   - `0014_down` must run before `0012_down`. It restores 0012's function exactly, which re-introduces the late-failure grace bug, and does not change any rows.
   - `0016_down` refuses while any picture exists (delete them in Storage first; the empty private bucket is left in place). `0015_down` drops its four functions; profiles created with "Add me as a player" stay.
-  - `0018_down` refuses while documents or import history exist; `0017_down` refuses once a competition is published (fix forward). Roll back in reverse order: 0018_down, 0019_down, 0017_down. `0019_down` gives service_role ALL on the competition audit log back and removes its TRUNCATE trigger (re-opening the gap 0019 closed).
+  - Steps 17–20 roll back in exactly this order: **0020_down, 0018_down, 0019_down, 0017_down**.
+    - `0020_down` refuses once any imported result has been linked, submitted or dismissed (audit records: fix forward). It removes the verification functions, the decisions table and the self-override trigger, and restores `import_apply` and the `created_via` constraint exactly. It **keeps** the import-history protection (service_role read-only, no TRUNCATE): a rollback never re-opens that gap.
+    - `0018_down` refuses while documents or import history exist.
+    - `0019_down` gives service_role ALL on the competition audit log back and removes its TRUNCATE trigger (re-opening the gap 0019 closed).
+    - `0017_down` refuses once a competition is published (fix forward).
   - `0013_down` is for Staging only. On Live it would *add* privileges Live never had.
 - **Frontend:**
   - Vercel Instant Rollback to 5746dea is safe **only before 0010**.

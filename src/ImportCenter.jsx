@@ -6,6 +6,10 @@ import {
 } from './imports.js';
 import { pdfFileError, extractPdfText, classify, extractFixtures, extractNames, extractRules, pdfRowsToRaw } from './pdfImport.js';
 import { uploadDocument, documentUrl, removeDocument, listDocuments, listImports, applyImport, DOC_KINDS, formatBytes } from './documents.js';
+import {
+  listImportedResults, linkImportedResult, submitImportedResult, dismissImportedResult, importedResultActions, importedStateLabel,
+  candidateFixtures, dismissReasonError, raceToError, DISMISS_WARNING, submitNeedsRaceTo
+} from './importedResults.js';
 
 // Organiser Hub › Import & documents. Files are checked by content, read in
 // the browser (nothing in a file is run), reviewed row by row, and only then
@@ -24,7 +28,7 @@ const download = (name, text) => {
 const readBytes = file => file.arrayBuffer().then(b => new Uint8Array(b));
 const baseName = n => String(n || '').replace(/\.[^.]+$/, '').slice(0, 60);
 
-export default function ImportCenter({ supabase, league, setToast, onImported, onOpenGenerator, onUseRaceTo, loadPdfjs }) {
+export default function ImportCenter({ supabase, league, setToast, onImported, onOpenGenerator, onUseRaceTo, loadPdfjs, challenges = [], players = [] }) {
   const [tab, setTab] = useState('csv');
   return <div className="page-stack">
     <div className="section-title"><div><span className="eyebrow">ORGANISER HUB · {league.name}</span><h2>Import &amp; documents</h2>
@@ -36,7 +40,7 @@ export default function ImportCenter({ supabase, league, setToast, onImported, o
     {tab === 'csv' && <CsvImport supabase={supabase} league={league} setToast={setToast} onImported={onImported} onOpenGenerator={onOpenGenerator}/>}
     {tab === 'pdf' && <PdfImport supabase={supabase} league={league} setToast={setToast} onImported={onImported} onOpenGenerator={onOpenGenerator} onUseRaceTo={onUseRaceTo} loadPdfjs={loadPdfjs}/>}
     {tab === 'docs' && <Documents supabase={supabase} league={league} setToast={setToast}/>}
-    {tab === 'history' && <ImportHistory supabase={supabase} league={league}/>}
+    {tab === 'history' && <ImportHistory supabase={supabase} league={league} setToast={setToast} onImported={onImported} challenges={challenges} players={players}/>}
   </div>;
 }
 
@@ -324,7 +328,7 @@ function Documents({ supabase, league, setToast }) {
 // ---------------------------------------------------------------------------
 // History
 // ---------------------------------------------------------------------------
-function ImportHistory({ supabase, league }) {
+function ImportHistory({ supabase, league, setToast, onImported, challenges, players }) {
   const [state, setState] = useState({ status: 'loading' });
   const [open, setOpen] = useState(null);
   useEffect(() => { listImports(supabase, league.id).then(r => setState(r.ok ? { status: 'ready', ...r } : { status: 'error', error: r.error })); }, [league.id, supabase]);
@@ -341,10 +345,81 @@ function ImportHistory({ supabase, league }) {
         {open === i.id && <ul className="gen-list">{[...(s.skipped ?? []).map(x => ['Skipped', x]), ...(s.rejected ?? []).map(x => ['Rejected', x])].map(([k, x]) => <li key={`${k}${x.row}`}>{k} row {x.row}{x.name ? ` (${x.name})` : ''}: {x.reason}</li>)}
           {!n('skipped') && !n('rejected') && <li>Every row was imported.</li>}</ul>}
       </div>; })}</div></section>
-    {state.results.length > 0 && <section className="panel"><h3>Unverified historical results</h3>
-      <p className="form-hint">Imported for reference. They are not official and do not change fixtures, results or standings.</p>
-      <div className="history-list">{state.results.map(r => <div className="history-row" key={r.id}><div><strong>{r.home_name} v {r.away_name}</strong>
-        <small>{r.played_on ?? 'No date'} · {r.challenge_id || r.match_id ? 'matches a fixture' : 'no matching fixture'}</small></div>
-        <div className="history-score"><b>{r.home_score}</b><span>–</span><b>{r.away_score}</b></div><span className="pill warning-pill">Unverified</span></div>)}</div></section>}
+    <ImportedResults supabase={supabase} league={league} setToast={setToast} onImported={onImported} challenges={challenges} players={players}/>
   </>;
+}
+
+// ---------------------------------------------------------------------------
+// Imported historical results: link, submit for verification, dismiss
+// ---------------------------------------------------------------------------
+const PILL = { verified: 'green-pill', dismissed: '', disputed: 'warning-pill', returned: 'warning-pill' };
+function ImportedResults({ supabase, league, setToast, onImported, challenges, players }) {
+  const [state, setState] = useState({ status: 'loading' });
+  const [form, setForm] = useState(null);   // { id, mode: 'link'|'submit'|'dismiss', challengeId, raceTo, text }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const load = async () => { const r = await listImportedResults(supabase, league.id); setState(r.ok ? { status: 'ready', ...r } : { status: 'error', error: r.error }); };
+  useEffect(() => { load(); }, [league.id, supabase]);  // eslint-disable-line react-hooks/exhaustive-deps
+  if (state.status === 'loading') return <section className="panel"><p className="muted-copy">Loading imported results…</p></section>;
+  if (state.status === 'error') return <section className="panel"><p className="muted-copy">{state.error}</p></section>;
+  if (!state.results.length) return null;
+  const nameOf = id => players.find(p => p.id === id)?.name || 'Player';
+  const fixtureLabel = c => `${nameOf(c.playerAId)} v ${nameOf(c.playerBId)} · ${c.date ? fmtDate(c.date) : 'no date'}${c.raceTo ? ` · race to ${c.raceTo}` : ''}`;
+  const open = (r, mode) => { setError(''); const cands = candidateFixtures(r, challenges, players); setForm({ id: r.id, mode, challengeId: cands.some(c => c.id === r.challenge_id) ? r.challenge_id : (cands[0]?.id || ''), raceTo: '', text: '' }); };
+  const run = async (fn, ok) => {
+    setBusy(true); setError('');
+    const res = await fn();
+    setBusy(false);
+    if (!res.ok) { setError(res.error); return; }
+    setToast(ok); setForm(null); await load(); onImported?.();
+  };
+  return <section className="panel"><div className="admin-head"><div><h3>Imported historical results</h3>
+    <p>Imported results are not official. To verify one, submit it: both players confirm, then an organiser approves (a disputed result needs an override with a reason). Only approved results change fixtures, statistics and standings.</p></div>
+    <button className="icon-btn" aria-label="Reload" onClick={load}><RefreshCw size={15}/></button></div>
+    {!state.verification && <p className="form-hint">{importedResultActions({}, { verification: false }).note}</p>}
+    <div className="history-list">{state.results.map(r => {
+      const can = importedResultActions(r, { verification: state.verification });
+      const cands = form?.id === r.id ? candidateFixtures(r, challenges, players) : [];
+      const fixture = r.challenge_id ? challenges.find(c => c.id === r.challenge_id) : null;
+      const race = submitNeedsRaceTo(r, challenges);
+      const willCreate = form?.id === r.id && form.mode === 'submit' && race.createsFixture;
+      const askRace = form?.id === r.id && form.mode === 'submit' && race.needed;
+      return <div key={r.id}>
+        <div className="history-row"><div><strong>{r.home_name} v {r.away_name}</strong>
+          <small>{r.played_on ?? 'No date'} · {fixture ? `fixture ${fixtureLabel(fixture)}` : r.challenge_id || r.match_id ? 'matches a fixture' : 'no matching fixture'}</small>
+          {r.state === 'dismissed' && r.reason && <small>Dismissed: {r.reason}</small>}
+          {can.note && state.verification && <small>{can.note}</small>}</div>
+          <div className="history-score"><b>{r.home_score}</b><span>–</span><b>{r.away_score}</b></div>
+          <span className={cx('pill', PILL[r.state] ?? 'warning-pill')}>{importedStateLabel(r.state)}</span></div>
+        {(can.link || can.submit || can.dismiss) && <div className="admin-head-actions">
+          {can.link && <button className="text-action" disabled={busy} onClick={() => open(r, 'link')}>Link fixture</button>}
+          {can.submit && <button className="text-action" disabled={busy} onClick={() => open(r, 'submit')}>Submit for verification</button>}
+          {can.dismiss && <button className="text-action" disabled={busy} onClick={() => open(r, 'dismiss')}>Dismiss</button>}</div>}
+        {form?.id === r.id && <div className="gen-confirm" role="dialog" aria-label="Imported result">
+          {form.mode === 'link' && <>{cands.length
+            ? <label className="form-field"><span>Fixture between these players</span><select className="select" value={form.challengeId} onChange={e => setForm({ ...form, challengeId: e.target.value })}>
+                <option value="">Choose a fixture</option>{cands.map(c => <option key={c.id} value={c.id}>{fixtureLabel(c)}{c.sameDay ? ' (same day)' : ''}</option>)}</select></label>
+            : <p className="muted-copy">No open fixture between these players. Submit it instead: a fixture on the imported date will be created.</p>}</>}
+          {form.mode === 'submit' && <>
+            <p>{willCreate ? `No fixture is linked: a fixture on ${r.played_on ?? 'the imported date'} will be created.` : `It will be submitted on the linked fixture.`} Both players are asked to confirm; nothing is official until an organiser approves it.</p>
+            {askRace && !willCreate && <p>This fixture has no race-to yet. Enter it: only this fixture's race-to is set, and only if it has no result history.</p>}
+            {askRace && <label className="form-field"><span>Race to</span><input className="input" type="number" min="1" max="99" value={form.raceTo} onChange={e => setForm({ ...form, raceTo: e.target.value })}/></label>}
+            <label className="form-field"><span>Note for the audit log (optional)</span><input className="input" maxLength={500} value={form.text} onChange={e => setForm({ ...form, text: e.target.value })}/></label></>}
+          {form.mode === 'dismiss' && <p role="note"><strong>{DISMISS_WARNING}</strong></p>}
+          {form.mode === 'dismiss' && <label className="form-field"><span>Reason (at least 10 characters)</span><input className="input" maxLength={500} value={form.text} onChange={e => setForm({ ...form, text: e.target.value })}/></label>}
+          {error && <p className="gen-error" role="alert">{error}</p>}
+          <div className="admin-head-actions"><button className="secondary-btn" onClick={() => setForm(null)}>Cancel</button>
+            {form.mode === 'link' && <button className="primary-btn" disabled={busy || !form.challengeId} onClick={() => run(() => linkImportedResult(supabase, { resultId: r.id, challengeId: form.challengeId }), 'Imported result linked.')}>Link</button>}
+            {form.mode === 'submit' && <button className="primary-btn" disabled={busy} onClick={() => {
+              const e = askRace ? raceToError(form.raceTo, r) : '';
+              if (e) { setError(e); return; }
+              run(() => submitImportedResult(supabase, { resultId: r.id, raceTo: askRace ? form.raceTo : null, note: form.text.trim() }), 'Submitted. Both players are asked to confirm.');
+            }}>Submit for verification</button>}
+            {form.mode === 'dismiss' && <button className="primary-btn" disabled={busy} onClick={() => {
+              const e = dismissReasonError(form.text);
+              if (e) { setError(e); return; }
+              run(() => dismissImportedResult(supabase, { resultId: r.id, reason: form.text.trim() }), 'Imported result dismissed.');
+            }}>Dismiss permanently</button>}</div></div>}
+      </div>;
+    })}</div></section>;
 }

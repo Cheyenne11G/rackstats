@@ -128,7 +128,7 @@ describe('0019 migration', () => {
   test('approved order 0017 → 0019 → 0018 is the Live sequence, and 0018 applies cleanly after 0019', async () => {
     const i17 = LIVE_SEQUENCE.indexOf(MIGRATION_0017);
     assert.deepEqual([LIVE_SEQUENCE.indexOf(MIGRATION_0019), LIVE_SEQUENCE.indexOf(MIGRATION_0018)], [i17 + 1, i17 + 2]);
-    assert.equal(LIVE_SEQUENCE.at(-1), MIGRATION_0018);
+    assert.ok(LIVE_SEQUENCE.indexOf(MIGRATION_0018) < LIVE_SEQUENCE.length - 1 && LIVE_SEQUENCE.at(-1) !== MIGRATION_0019, 'later migrations (0020) follow 0018');
     const d = await buildDb({ migrations: [...BEFORE, MIGRATION_0019, MIGRATION_0018] });
     const p = (await d.query(`select has_table_privilege('service_role', 'public.competition_events', 'SELECT') r,
         has_table_privilege('service_role', 'public.competition_events', 'INSERT,UPDATE,DELETE,TRUNCATE') w,

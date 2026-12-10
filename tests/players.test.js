@@ -30,7 +30,7 @@ describe('mapping and filters', () => {
     const row = { id: 'p1', league_id: L, name: 'A', team_id: 't1', rank: '2', played: 3, wins: 2, losses: 1, frames_won: 9,
       frames_lost: 4, golden_breaks: 1, run_out_bnf: 0, dry_breaks: 1, successful_breaks: 3, pots_made: 20, shots_taken: 30,
       avatar: null, form: ['W'] };
-    assert.deepEqual(mapPlayerRow(row), { id: 'p1', name: 'A', teamId: 't1', rank: 2, played: 3, wins: 2, losses: 1, framesWon: 9,
+    assert.deepEqual(mapPlayerRow(row), { id: 'p1', leagueId: L, name: 'A', teamId: 't1', rank: 2, played: 3, wins: 2, losses: 1, framesWon: 9,
       framesLost: 4, goldenBreaks: 1, runOutBnF: 0, dryBreaks: 1, successfulBreaks: 3, potsMade: 20, shotsTaken: 30, avatar: '',
       form: ['W'], archivedAt: null });
     assert.equal(mapPlayerRow({ ...row, archived_at: TS }).archivedAt, TS);
@@ -120,5 +120,19 @@ describe('players loader: Staging / Live archive-column behaviour', () => {
     const loader = createPlayerLoader({ appEnv: 'staging' });
     const client = createSupabaseMock(() => { throw new Error('Failed to fetch'); });
     assert.deepEqual(await loader.load(client, L), { data: null, error: { code: '', message: 'Failed to fetch' } });
+  });
+});
+
+describe('team choice in Add / Edit player', () => {
+  test('No team is allowed (team_id null); a team must be a saved team of this league', async () => {
+    const { resolvePlayerTeam, NO_TEAM_OPTION } = await import('../src/players.js');
+    const T = '22222222-2222-4222-8222-222222222222';
+    const teams = [{ id: T, name: 'Reds' }, { id: 't-local', name: 'Unsaved' }];
+    assert.deepEqual(NO_TEAM_OPTION, { value: '', label: 'No team' });
+    for (const none of ['', null, undefined]) assert.deepEqual(resolvePlayerTeam(none, teams), { ok: true, teamId: null });
+    assert.deepEqual(resolvePlayerTeam(T, teams), { ok: true, teamId: T });
+    assert.deepEqual(resolvePlayerTeam('t-local', teams), { ok: false }, 'unsaved team refused');
+    assert.deepEqual(resolvePlayerTeam('33333333-3333-4333-8333-333333333333', teams), { ok: false }, 'team of another league refused');
+    assert.equal(mapPlayerRow({ id: 'p', team_id: null }).teamId, '', 'a player without a team maps to no team');
   });
 });
