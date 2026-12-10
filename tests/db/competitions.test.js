@@ -281,6 +281,84 @@ describe('0017 knockout progression (only on approved results)', () => {
   });
 });
 
+describe('0017 end to end', () => {
+  let db, s;
+  before(async () => { db = await buildDb({ migrations: LIVE_SEQUENCE }); s = await seedIds(db); });
+
+  test('round-robin: every fixture through the normal workflow, then completed; members cannot publish or delete', async () => {
+    await inTx(db, async ctx => {
+      const c = await addLinkedUser(ctx, 'player.c', { league: s.la });
+      const users = { [s.p.a]: 'player.a', [s.p.b]: 'player.b', [c.pid]: 'player.c' };
+      const r = await save(ctx, 'organiser', s.la, generate('round_robin', [s.p.a, s.p.b, c.pid]));
+      await refused(publish(ctx, 'player.a', r.id, r.version), /owner or organisers/);
+      await refused(one(ctx, 'player.b', 'select public.competition_delete_draft($1) r', [r.id]), /owner or organisers/);
+      await refused(publish(ctx, 'anon', r.id, r.version), /permission denied/);
+      await publish(ctx, 'organiser', r.id, r.version);
+      const ms = (await slots(ctx, r.id)).filter(x => !x.is_bye);
+      assert.equal(ms.length, 3);
+      for (const [i, m] of ms.entries()) {
+        assert.equal(await status(ctx, r.id), 'published');
+        await play(ctx, m.challenge_id, [users[m.home_pid], users[m.away_pid]], 5, i);
+      }
+      assert.equal(await status(ctx, r.id), 'completed');
+      // Official standings come from the same approvals: each player played twice.
+      const played = (await ctx.priv(d => d.query('select played from public.players where id = any($1) order by id', [[s.p.a, s.p.b, c.pid]]))).rows.map(x => x.played);
+      assert.deepEqual(played, [2, 2, 2]);
+    });
+  });
+
+  test('groups → knockout with a bye for a group winner, played to the final', async () => {
+    await inTx(db, async ctx => {
+      const extra = {};
+      for (const n of ['c', 'd', 'e', 'f']) extra[n] = await addLinkedUser(ctx, `player.${n}`, { league: s.la });
+      const ids = [s.p.a, s.p.b, extra.c.pid, extra.d.pid, extra.e.pid, extra.f.pid];
+      const users = Object.fromEntries([[s.p.a, 'player.a'], [s.p.b, 'player.b'], ...['c', 'd', 'e', 'f'].map(n => [extra[n].pid, `player.${n}`])]);
+      const draft = generate('group_knockout', ids, { groupCount: 3, qualifiersPerGroup: 1 });
+      const r = await save(ctx, 'owner', s.la, draft, { format: 'group_knockout', settings: { raceTo: 5, groupCount: 3, qualifiersPerGroup: 1, tieBreakers: ['frame_difference'] } });
+      await publish(ctx, 'owner', r.id, r.version);
+      for (const m of (await slots(ctx, r.id)).filter(x => x.stage === 'group')) await play(ctx, m.challenge_id, [users[m.home_pid], users[m.away_pid]], 5, 2);
+      const sl = await slots(ctx, r.id);
+      const order = {};
+      for (const g of [1, 2, 3]) { const m = sl.find(x => x.stage === 'group' && x.group_no === g); order[g] = [m.home_entry_id, m.away_entry_id]; }
+      const res = await one(ctx, 'owner', 'select public.competition_set_group_qualifiers($1, $2::jsonb, null) r', [r.id, JSON.stringify(order)]);
+      assert.equal(res.knockout_fixtures, 1, 'one semi-final; group A winner has a bye');
+      let ko = (await slots(ctx, r.id)).filter(x => x.stage === 'knockout');
+      const bye = ko.find(x => x.is_bye);
+      assert.equal(bye.state, 'bye');
+      const semi = ko.find(x => !x.is_bye && x.challenge_id);
+      await play(ctx, semi.challenge_id, [users[semi.home_pid], users[semi.away_pid]], 5, 4);
+      ko = (await slots(ctx, r.id)).filter(x => x.stage === 'knockout');
+      const final = ko.find(x => x.round_no === Math.max(...ko.map(k => k.round_no)));
+      assert.ok(final.challenge_id);
+      assert.deepEqual(new Set([final.home_pid, final.away_pid]), new Set([bye.winner_pid, semi.home_pid]));
+      await play(ctx, final.challenge_id, [users[final.home_pid], users[final.away_pid]], 5, 3);
+      assert.equal(await status(ctx, r.id), 'completed');
+    });
+  });
+
+  test('an imported schedule can be edited as a draft (date, table, race-to) and then published', async () => {
+    await inTx(db, async ctx => {
+      const { draftFromRows } = await import('../../src/competitionApi.js');
+      const imp = await one(ctx, 'owner', 'select public.import_apply($1, $2, $3, null, $4::jsonb, $5) r', [s.la, 'fixtures', 'csv',
+        JSON.stringify([{ home: 'Test Player A', away: 'Test Player 01' }, { home: 'Test Player B', away: 'Test Player 02' }]), 'Imported']);
+      const id = imp.competition_id;
+      const c = (await ctx.priv(d => d.query('select * from public.competitions where id = $1', [id]))).rows[0];
+      const entries = (await ctx.priv(d => d.query('select id, player_id, team_id, seed, group_no from public.competition_entries where competition_id = $1', [id]))).rows;
+      const rows = await slots(ctx, id);
+      const draft = draftFromRows(entries, rows);
+      draft.matches[0].scheduledAt = '2026-12-01T17:00:00Z';
+      draft.matches[0].tableNumber = '4';
+      await refused(publish(ctx, 'owner', id, c.version), /race-to/);
+      const saved = await save(ctx, 'owner', s.la, draft, { id, version: c.version, format: 'imported', settings: { ...c.settings, raceTo: 7 }, name: c.name });
+      await publish(ctx, 'owner', id, saved.version);
+      const fx = (await ctx.priv(d => d.query(`select ch.race_to, ch.table_number, ch.match_date from public.challenges ch
+          join public.competition_matches m on m.challenge_id = ch.id where m.competition_id = $1 order by m.slot_no`, [id]))).rows;
+      assert.equal(fx.length, 2);
+      assert.deepEqual([fx[0].race_to, fx[0].table_number, new Date(fx[0].match_date).toISOString()], [7, '4', '2026-12-01T17:00:00.000Z']);
+    });
+  });
+});
+
 describe('0017 drawn knockout matches', () => {
   let db, s;
   before(async () => { db = await buildDb({ migrations: LIVE_SEQUENCE }); s = await seedIds(db); });
