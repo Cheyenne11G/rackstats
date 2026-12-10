@@ -1,6 +1,6 @@
 # Fixture generator and imports (Organiser Hub)
 
-Owners and organisers of a league open these from **Organiser Hub → a league card → Fixture generator / Import & documents**, or from the sidebar while that league is active. Players never see them. Every write is a database function that checks the caller's role in that league (migrations 0017 and 0018).
+Owners and organisers of a league open these from **Organiser Hub → a league card → Fixture generator / Import & documents**, or from the sidebar while that league is active. Players never see them. Every write is a database function that checks the caller's role in that league (migrations 0017, 0019 and 0018, applied in that order).
 
 ## Fixture generator
 Steps: format → participants and seeding → options → schedule → preview (adjust dates and tables) → save draft or publish.
@@ -31,6 +31,7 @@ Every import is applied in one transaction and recorded in the import history (a
 ## Security
 - Private bucket `league-documents`, separate from profile pictures; the database reserves each file name and the storage policies only accept an upload to the uploader's own reservation; size and type are re-checked on commit. Only the league's owner and organisers can list, open (60-second signed links) or remove documents. Other leagues and players cannot.
 - Files are checked by their bytes (PDF header and end marker, UTF-8 text without binary content), not by name. pdf.js runs with eval, scripting, XFA and font loading off, with page, text and time limits. File text is treated as data and shown as plain text.
+- The competition and import histories are append-only. The competition audit log cannot be changed or truncated by anyone, and the server key can only read it (0019).
 - Names starting with `= + - @` are refused on import, and every CSV the app writes (templates, summaries) escapes such cells, so a spreadsheet cannot run them.
 
 ## Limits and known gaps

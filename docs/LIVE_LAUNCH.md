@@ -64,9 +64,14 @@ Checks on https://rackstats.vercel.app:
 14. `0010_players_column_privacy.sql`
 15. `0011_players_archive_visibility.sql` (**immediately** after 0010)
 16. `0016_account_avatars.sql` (profile pictures), **only after the Staging picture checks in E0 have passed**. It refuses to run before 0010. Until it is applied, the app shows initials and hides the picture controls.
-17. `0017_competitions.sql` (fixture generator), **only after every Phase E0b check has passed on Staging**.
-18. `0018_league_imports.sql` (imports and documents), straight after 0017, same condition. Until 0017/0018 are applied, the generator and import pages say they are not available yet; nothing else is affected.
-   Check after 18: `select id, public from storage.buckets where id = 'league-documents';` → private. Then, as an organiser on https://rackstats.vercel.app, open Fixture generator and Import & documents for a test league (no publishing on a real league).
+Steps 17–19 run **in this order, and only after every Phase E0b check has passed on Staging**. If any E0b check fails, skip all three; nothing else depends on them.
+17. `0017_competitions.sql`: fixture generator (competitions).
+18. `0019_competition_events_hardening.sql`, **immediately** after 0017: the competition audit log becomes read-only for the server key (service_role) and cannot be truncated, like the other audit logs. It changes nothing else.
+   Check: `select has_table_privilege('service_role', 'public.competition_events', 'SELECT') as can_read, has_table_privilege('service_role', 'public.competition_events', 'INSERT,UPDATE,DELETE,TRUNCATE') as can_change, (select count(*) from pg_trigger where tgname = 'competition_events_no_truncate') as truncate_trigger;` → `true`, `false`, `1`.
+19. `0018_league_imports.sql`: imports and documents (requires 0017).
+   Check: `select id, public from storage.buckets where id = 'league-documents';` → private. Then, as an organiser on https://rackstats.vercel.app, open Fixture generator and Import & documents for a test league (no publishing on a real league).
+
+Until steps 17–19 are applied, the generator and import pages say they are not available yet; nothing else is affected.
 
 Checks:
 - Players load.
@@ -90,9 +95,14 @@ Ask everyone to reload the app.
    - [ ] Storage → avatars in the dashboard: after removing, no leftover objects (or only the current one).
 4. **Do not apply 0016 on Live unless every check above passes.** If one fails, report it; 0016 can be rolled back with `0016_down.sql` once the bucket is empty.
 
-## Phase E0b — Fixture generator and imports on Staging (must pass before Live steps 17–18)
+## Phase E0b — Fixture generator and imports on Staging (must pass before Live steps 17–19)
 See `docs/ORGANISER_TOOLS.md` for how the tools work.
-1. On **Staging**, after 0016, apply `0017_competitions.sql`, then `0018_league_imports.sql`, one run per file. Redeploy the Preview.
+1. On **Staging**, after 0016, apply in this order, one run per file (the same order as Live steps 17–19):
+   1. `0017_competitions.sql` (applied on Staging 2026-12-10).
+   2. `0019_competition_events_hardening.sql`. Check: the query under Live step 18 → `true`, `false`, `1`.
+   3. `0018_league_imports.sql`.
+
+   Then redeploy the Preview.
 2. Check (read-only): `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'league-documents';` → private, 10485760, PDF/CSV. `select policyname, cmd from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats documents:%';` → 3 rows (SELECT, INSERT, DELETE).
 3. As **owner** of League A on the Preview (Organiser Hub → League A → Fixture generator):
    - [ ] Round-robin, 5 players: preview shows byes and 10 matches; **Save draft** creates no fixtures (Matches page unchanged); **Publish** creates 10.
@@ -106,7 +116,7 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
    - [ ] Historical results CSV: listed under History as **Unverified**; the fixtures, results and League table do not change.
    - [ ] PDF fixture list: lines are read, unclear lines are listed separately, import creates a draft. A renamed non-PDF file is refused.
    - [ ] Documents: open (link expires after a minute), replace, remove. As **organiser** of League B (outsider): League A's documents are not listed and cannot be opened.
-5. Live: included in the launch (owner decision, 2026-12-10) as Phase D steps 17–18, **only if every check above passes**. If any check fails, launch without them and add them later; nothing else depends on them. They change no existing table, policy or grant.
+5. Live: included in the launch (owner decision, 2026-12-10) as Phase D steps 17–19, **only if every check above passes**. If any check fails, launch without them and add them later; nothing else depends on them. They change no existing table, policy or grant (0019 changes only grants on 0017's own audit table).
 
 ## Phase E — payments 🔒 (Staging first, then Live)
 
@@ -162,7 +172,7 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
   - `0011_down` must run before `0010_down`.
   - `0014_down` must run before `0012_down`. It restores 0012's function exactly, which re-introduces the late-failure grace bug, and does not change any rows.
   - `0016_down` refuses while any picture exists (delete them in Storage first; the empty private bucket is left in place). `0015_down` drops its four functions; profiles created with "Add me as a player" stay.
-  - `0018_down` refuses while documents or import history exist; `0017_down` refuses once a competition is published (fix forward). Run 0018_down before 0017_down.
+  - `0018_down` refuses while documents or import history exist; `0017_down` refuses once a competition is published (fix forward). Roll back in reverse order: 0018_down, 0019_down, 0017_down. `0019_down` gives service_role ALL on the competition audit log back and removes its TRUNCATE trigger (re-opening the gap 0019 closed).
   - `0013_down` is for Staging only. On Live it would *add* privileges Live never had.
 - **Frontend:**
   - Vercel Instant Rollback to 5746dea is safe **only before 0010**.

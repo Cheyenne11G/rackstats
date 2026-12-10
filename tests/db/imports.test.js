@@ -5,7 +5,8 @@ import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDb, inTx, expectAbort, privilegeSnapshot, userId, LIVE_SEQUENCE, MIGRATION_0018, DOWN_0018,
-  HARDENING, RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017
+  HARDENING, RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017,
+  MIGRATION_0019
 } from '../helpers/db.js';
 import { seedIds } from '../helpers/results.js';
 
@@ -243,7 +244,8 @@ describe('0018 imports', () => {
 });
 
 describe('0018 migration', () => {
-  const BEFORE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017];
+  // Approved order: 0017 → 0019 → 0018.
+  const BEFORE = [...HARDENING, ...RESULTS, MIGRATION_0010, MIGRATION_0011, MIGRATION_0012, MIGRATION_0013, MIGRATION_0014, MIGRATION_0015, MIGRATION_0016, MIGRATION_0017, MIGRATION_0019];
 
   test('changes no existing privilege; rollback restores exactly and refuses once imports exist', async () => {
     const d = await buildDb({ migrations: BEFORE });
