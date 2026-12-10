@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Award, CalendarDays, ClipboardCheck, Settings, ShieldCheck, UserPlus, Users } from 'lucide-react';
+import { ArrowRight, Award, CalendarDays, ClipboardCheck, FileUp, GitBranch, Settings, ShieldCheck, UserPlus, Users } from 'lucide-react';
 import { addMeAsPlayer, playerNameError } from './myGame.js';
 import { PLAN_COPY } from './billing.js';
 
@@ -14,7 +14,7 @@ function Count({ label, value, warn }) {
   return <div className="stat-card"><div className="stat-top"><span>{label}</span></div><strong className={warn ? 'red' : ''}>{value}</strong></div>;
 }
 
-export default function OrganiserHub({ supabase, hub, reload, billing, user, onManage, onCreateLeague, onMembership, onAddedAsPlayer, setToast }) {
+export default function OrganiserHub({ supabase, hub, reload, billing, user, onManage, onOpenTool, onCreateLeague, onMembership, onAddedAsPlayer, setToast }) {
   const [adding, setAdding] = useState(null);   // { leagueId, name, duplicate, busy, error }
   const ent = billing?.status?.entitlements;
   const plan = ent?.organiser_plan;
@@ -74,6 +74,8 @@ export default function OrganiserHub({ supabase, hub, reload, billing, user, onM
         </div>
         <div className="settings-line"><span>League insights</span><strong>{l.fixturesFinished} of {total} fixtures played ({pct(l.fixturesFinished, total)}%) · {openResults} open result{openResults === 1 ? '' : 's'} · {l.playersActive} active player{l.playersActive === 1 ? '' : 's'}{l.playersArchived ? `, ${l.playersArchived} archived` : ''} · {l.teams} team{l.teams === 1 ? '' : 's'} · {l.members} member{l.members === 1 ? '' : 's'}</strong></div>
         <div className="admin-head-actions">
+          <button className="secondary-btn" onClick={() => onOpenTool(l.leagueId, 'generator')}><GitBranch size={15}/> Fixture generator</button>
+          <button className="secondary-btn" onClick={() => onOpenTool(l.leagueId, 'imports')}><FileUp size={15}/> Import &amp; documents</button>
           <button className="secondary-btn" onClick={() => onManage(l.leagueId, 'Matches')}><CalendarDays size={15}/> Fixtures</button>
           <button className="secondary-btn" onClick={() => onManage(l.leagueId, 'Players')}><Users size={15}/> Players</button>
           <button className="secondary-btn" onClick={() => onManage(l.leagueId, 'Teams')}><Users size={15}/> Teams</button>

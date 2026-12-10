@@ -5,7 +5,7 @@ import {
   Download, Flame, Gauge, LayoutDashboard, ListOrdered, MapPin, Menu, Plus,
   Search, Settings, ShieldCheck, Swords, Table2, Target, Trophy, UserRound,
   Users, X, Zap, ImagePlus, SlidersHorizontal, Pencil, Trash2, Play, Flag,
-  CalendarPlus, Share2, Mail, CheckCircle2, Archive
+  CalendarPlus, Share2, Mail, CheckCircle2, Archive, GitBranch, FileUp
 } from 'lucide-react';
 import { supabase, supabaseEnv } from './supabase';
 import { canViewLeagueMembers, canManageLeagueMembers, canManageFixtures } from './permissions.js';
@@ -18,6 +18,9 @@ import { mapPlayerRow, createPlayerLoader, isArchived, activePlayers, visiblePla
 import MembershipPage from './MembershipPage.jsx';
 import MyGamePage from './MyGamePage.jsx';
 import OrganiserHub from './OrganiserHub.jsx';
+import FixtureGenerator from './FixtureGenerator.jsx';
+import ImportCenter from './ImportCenter.jsx';
+import { loadPdfjs } from './pdfLoader.js';
 import { loadMyGame, loadHubSummary, sidebarGroups, organisesAnyLeague } from './myGame.js';
 import { createAvatarUrlCache, loadMyAvatar, storedAvatarName } from './avatars.js';
 import { loadBilling, loadInsights, takeBillingReturn } from './billing.js';
@@ -123,6 +126,8 @@ const toUiLeagues = leagues => (leagues ?? []).map(league => ({
 const NAV = [
   {id:'my-game',label:'My Game',icon:UserRound},
   {id:'hub',label:'Hub overview',icon:ShieldCheck},
+  {id:'generator',label:'Fixture generator',icon:GitBranch},
+  {id:'imports',label:'Import & documents',icon:FileUp},
   {id:'home',label:'Overview',icon:LayoutDashboard},
   {id:'matches',label:'Matches',icon:CalendarDays},
   {id:'table',label:'League table',icon:Trophy},
@@ -285,6 +290,9 @@ const [hub, setHub] = useState({ status: 'idle', leagues: [], error: null });
 const [myAvatar, setMyAvatar] = useState({ status: 'idle', value: null });
 const [avatarVersion, setAvatarVersion] = useState(0);
 const [pendingFixture, setPendingFixture] = useState(null);
+// Fixture generator: a race-to suggested from a rules PDF, and a competition to open.
+const [generatorPrefill, setGeneratorPrefill] = useState(null);
+const [generatorKey, setGeneratorKey] = useState(0);
 const myGameRequestRef = useRef(0);
 const hubRequestRef = useRef(0);
 const avatarUrlsRef = useRef(null);
@@ -469,6 +477,9 @@ useEffect(() => {
 const openMyFixture = f => {
   setPendingFixture({ leagueId: f.leagueId, type: f.type, id: f.id });
   if (f.leagueId !== activeLeague || leagueError) switchLeague(f.leagueId, { nextPage: 'my-game' });
+};
+const openTool = async (leagueId, toolPage) => {
+  await switchLeague(leagueId, { nextPage: toolPage });
 };
 const manageLeague = async (leagueId, tab) => {
   setAdminTab(tab);
@@ -907,7 +918,14 @@ const renderSignatureStats=p=>{
   return <><div className="signature-grid"><Stat label="Golden breaks" value={x.golden_breaks} icon={Crown} accent/><Stat label="Run out BnF" value={x.run_out_bnf} icon={Flame}/><Stat label="Successful breaks" value={x.successful_breaks} icon={Zap} accent sub={x.break_success_pct==null?'No breaks yet':`${x.break_success_pct}% success`}/><Stat label="Dry breaks" value={x.dry_breaks} icon={Activity}/><Stat label="Pots made" value={x.pots_made} icon={Target} accent sub={x.pot_success_pct==null?'No shots yet':`${x.pot_success_pct}% of shots`}/><Stat label="Shots taken" value={x.shots_taken} icon={Gauge}/></div>{(x.head_to_head||[]).length>0&&<div className="history-list insights-h2h">{x.head_to_head.slice(0,5).map(h=><div className="history-row" key={h.opponent}><div><strong>{h.opponent}</strong><small>{h.played} played</small></div><div className="history-score"><b>{h.wins}</b><span>–</span><b>{h.losses}</b></div></div>)}</div>}{(x.recent_1v1||[]).length>0&&<p className="muted-copy">Recent 1v1 form: {x.recent_1v1.join(' ')}</p>}</>;
 };
 const renderMyGame=()=> <MyGamePage supabase={supabase} myGame={myGame} reload={reloadMyGame} billing={billing} avatar={myAvatar} avatarUrl={avatarUrl} onAvatarChanged={async()=>{await reloadMyAvatar();await reloadMyGame();if(activeLeague)await refreshLeagueQuietly(activeLeague,leagueRequestRef.current)}} onOpenFixture={openMyFixture} onSeePlans={()=>setPage('membership')} setToast={setToast} displayName={user?.user_metadata?.full_name}/>;
-const renderHub=()=> <OrganiserHub supabase={supabase} hub={hub} reload={reloadHub} billing={billing} user={user} onManage={manageLeague} onCreateLeague={()=>{setLeagueSetupMode('create');setPage('league-setup')}} onMembership={()=>setPage('membership')} onAddedAsPlayer={async id=>{await Promise.all([reloadHub(),reloadMyGame()]);if(id===activeLeague)await refreshLeagueQuietly(activeLeague,leagueRequestRef.current)}} setToast={setToast}/>;
+const renderHub=()=> <OrganiserHub supabase={supabase} hub={hub} reload={reloadHub} billing={billing} user={user} onManage={manageLeague} onOpenTool={openTool} onCreateLeague={()=>{setLeagueSetupMode('create');setPage('league-setup')}} onMembership={()=>setPage('membership')} onAddedAsPlayer={async id=>{await Promise.all([reloadHub(),reloadMyGame()]);if(id===activeLeague)await refreshLeagueQuietly(activeLeague,leagueRequestRef.current)}} setToast={setToast}/>;
+const organiserRefresh = async () => { if (activeLeague) await refreshLeagueQuietly(activeLeague, leagueRequestRef.current); await reloadHub(); };
+const renderGenerator=()=> <FixtureGenerator key={`${activeLeague}:${generatorKey}`} supabase={supabase} league={{ id: activeLeague, name: league?.name || 'League' }} players={data.players} teams={teams} venues={data.venues}
+  challenges={leagueChallenges} matches={leagueMatches} prefill={generatorPrefill} setToast={setToast} onChanged={organiserRefresh}
+  onOpenFixture={(type, id) => openMyFixture({ leagueId: activeLeague, type, id })}/>;
+const renderImports=()=> <ImportCenter supabase={supabase} league={{ id: activeLeague, name: league?.name || 'League' }} setToast={setToast} loadPdfjs={loadPdfjs}
+  onImported={organiserRefresh} onOpenGenerator={() => { setGeneratorKey(k => k + 1); setPage('generator'); }}
+  onUseRaceTo={raceTo => { setGeneratorPrefill({ raceTo }); setGeneratorKey(k => k + 1); setPage('generator'); }}/>;
 const renderMembership=()=> <MembershipPage supabase={supabase} billing={billing} reload={reloadBilling} setToast={setToast} returnState={billingReturn} clearReturn={()=>setBillingReturn(null)}/>;
 const renderMatches=()=> <div className="page-stack"><SectionTitle eyebrow="FIXTURES & RESULTS" title="Matches" sub="Follow team fixtures and individual 1v1 challenges." action={canManageFixtures(currentRole)?<button className="primary-btn" onClick={()=>setModal({kind:'match'})}><Plus size={16}/> New match</button>:null}/><div className="toolbar"><div className="segmented"><button className={matchMode==='team'?'active':''} onClick={()=>setMatchMode('team')}>Team matches</button><button className={matchMode==='1v1'?'active':''} onClick={()=>setMatchMode('1v1')}>1v1 pool</button></div><div className="segmented"><button className={matchTab==='Upcoming'?'active':''} onClick={()=>setMatchTab('Upcoming')}>Upcoming</button><button className={matchTab==='Results'?'active':''} onClick={()=>setMatchTab('Results')}>Results</button></div></div><div className="match-list">{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').sort((a,b)=>matchTab==='Upcoming'?new Date(a.date)-new Date(b.date):new Date(b.date)-new Date(a.date)).map(m=><MatchCard key={m.id} m={m} type={matchMode==='1v1'?'challenge':'team'}/>)}</div>{(matchMode==='team'?leagueMatches:leagueChallenges).filter(m=>matchTab==='Upcoming'?m.status!=='Finished':m.status==='Finished').length===0&&<Empty icon={CalendarDays} title="Nothing on the board" text="Try the other tab, or add a fixture from the admin panel."/>}</div>;
 
@@ -1744,7 +1762,7 @@ if(['match','challenge'].includes(baseKind)){
 
   return <div className="app-shell"><aside className={cx('sidebar',mobileMenu&&'sidebar-open')}><div className="brand"><div className="brand-icon"><div className="brand-eight">8</div></div><div><strong>RACK<span>STATS</span></strong><small>POOL, TRACKED.</small></div><button className="mobile-close icon-btn" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div><div className="league-select-wrap"><span className="nav-caption">ACTIVE LEAGUE</span><div className="league-select"><span className="league-icon"><Trophy size={15}/></span><select value={activeLeague} onChange={e=>setLeague(e.target.value)}>{data.leagues.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><ChevronDown size={14}/></div><button className="secondary-btn" style={{width:'100%',marginTop:8}} onClick={()=>{setLeagueSetupMode('join');setPage('league-setup')}}>+ Join another league</button></div>{sidebarGroups({hasPlayerProfile:myGame.profiles.length>0,organisesLeague:organisesAnyLeague(data.leagues),activeLeagueRole:currentRole,hasLeagues:data.leagues.length>0}).map(g=><React.Fragment key={g.id}><div className="nav-caption nav-heading">{g.label}</div><nav className="side-nav" aria-label={g.label}>{g.items.map(id=>NAV_BY_ID[id]).map(n=><button key={n.id} className={cx('nav-item',page===n.id||(page==='player'&&n.id==='players')||(page==='match-detail'&&n.id==='matches')?'active':'')} onClick={()=>{setPage(n.id);setMobileMenu(false)}}><n.icon size={18}/><span>{n.label}{n.id==='hub'&&hub.leagues.some(l=>l.resultsConfirmed+l.resultsDisputed>0)&&<span className="nav-badge" aria-label="Results to review"/>}</span>{n.id==='night'&&<span className="nav-live"/>}</button>)}</nav></React.Fragment>)}<div className="sidebar-bottom"><div className="season-card"><div className="season-icon"><Award size={17}/></div><div><strong>{league?.season||'2026 Season'}</strong><small>Season in progress</small></div><span className="green-indicator"/></div><button className="user-mini" onClick={()=>setPage('membership')}><div className="admin-avatar">{String(user?.user_metadata?.full_name||user?.email||'RS').split(/[\s@]/).filter(Boolean).map(x=>x[0]).slice(0,2).join('').toUpperCase()}</div><div><strong>{user?.user_metadata?.full_name||user?.email||'Account'}</strong><small>{[myGame.profiles.length>0&&'Player',organisesAnyLeague(data.leagues)&&'Organiser'].filter(Boolean).join(' · ')||'Account'}</small></div><Settings size={15}/></button></div></aside>
     {mobileMenu&&<button className="mobile-scrim" onClick={()=>setMobileMenu(false)} aria-label="Close menu"/>}
-    <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="menu-trigger icon-btn" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={13}/><strong>{page==='my-game'?'My Game':page==='hub'?'Organiser Hub':page==='membership'?'Membership':page==='home'?'Overview':page==='table'?'League table':page==='night'?'Match night':page==='player'?'Player profile':page==='match-detail'?'Match details':page==='admin'?'Manage league':page==='players'?'Players':'Matches'}</strong></div></div><div className="topbar-actions"><div className="season-pill"><span className="green-indicator"/> {league?.season||'Current season'}</div><button className="icon-btn notification-btn" onClick={()=>setToast('No new notifications')}><Bell size={18}/><i/></button><div className="top-avatar">RS</div></div></header><div className="content-wrap">{renderContent()}</div><footer className="app-footer"><span>© 2026 RackStats</span><span>Built for the love of the game <span className="footer-dot">●</span></span></footer></main>{renderModal()}{toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}</div>;
+    <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="menu-trigger icon-btn" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><ChevronRight size={13}/><strong>{page==='my-game'?'My Game':page==='hub'?'Organiser Hub':page==='generator'?'Fixture generator':page==='imports'?'Import & documents':page==='membership'?'Membership':page==='home'?'Overview':page==='table'?'League table':page==='night'?'Match night':page==='player'?'Player profile':page==='match-detail'?'Match details':page==='admin'?'Manage league':page==='players'?'Players':'Matches'}</strong></div></div><div className="topbar-actions"><div className="season-pill"><span className="green-indicator"/> {league?.season||'Current season'}</div><button className="icon-btn notification-btn" onClick={()=>setToast('No new notifications')}><Bell size={18}/><i/></button><div className="top-avatar">RS</div></div></header><div className="content-wrap">{renderContent()}</div><footer className="app-footer"><span>© 2026 RackStats</span><span>Built for the love of the game <span className="footer-dot">●</span></span></footer></main>{renderModal()}{toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}</div>;
 
   function renderPage(){
   return page === 'home' || page === 'signup' ? renderHome()
@@ -1754,6 +1772,8 @@ if(['match','challenge'].includes(baseKind)){
   : page === 'membership' ? renderMembership()
   : page === 'my-game' ? renderMyGame()
   : page === 'hub' ? (organisesAnyLeague(data.leagues) ? renderHub() : renderHome())
+  : page === 'generator' && (currentRole === 'owner' || currentRole === 'organiser') ? renderGenerator()
+  : page === 'imports' && (currentRole === 'owner' || currentRole === 'organiser') ? renderImports()
   : page === 'player' ? renderPlayer()
   : page === 'night' ? renderNight()
   : page === 'match-detail' ? renderDetail()

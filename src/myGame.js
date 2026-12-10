@@ -162,7 +162,7 @@ export function sidebarGroups({ hasPlayerProfile, organisesLeague, activeLeagueR
   if (hasLeagues) groups.push({ id: 'league', label: 'LEAGUE', items: ['home', 'matches', 'table', 'players', 'night'] });
   if (organisesLeague) {
     const items = ['hub'];
-    if (activeLeagueRole === 'owner' || activeLeagueRole === 'organiser') items.push('admin');
+    if (activeLeagueRole === 'owner' || activeLeagueRole === 'organiser') items.push('generator', 'imports', 'admin');
     groups.push({ id: 'organiser', label: 'ORGANISER HUB', items });
   }
   groups.push({ id: 'account', label: 'ACCOUNT', items: ['membership'] });

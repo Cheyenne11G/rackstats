@@ -87,6 +87,24 @@ Ask everyone to reload the app.
    - [ ] Storage → avatars in the dashboard: after removing, no leftover objects (or only the current one).
 4. **Do not apply 0016 on Live unless every check above passes.** If one fails, report it; 0016 can be rolled back with `0016_down.sql` once the bucket is empty.
 
+## Phase E0b — Fixture generator and imports on Staging (not part of the first Live launch)
+See `docs/ORGANISER_TOOLS.md` for how the tools work.
+1. On **Staging**, after 0016, apply `0017_competitions.sql`, then `0018_league_imports.sql`, one run per file. Redeploy the Preview.
+2. Check (read-only): `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'league-documents';` → private, 10485760, PDF/CSV. `select policyname, cmd from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats documents:%';` → 3 rows (SELECT, INSERT, DELETE).
+3. As **owner** of League A on the Preview (Organiser Hub → League A → Fixture generator):
+   - [ ] Round-robin, 5 players: preview shows byes and 10 matches; **Save draft** creates no fixtures (Matches page unchanged); **Publish** creates 10.
+   - [ ] Knockout, 4 linked players with third place: publish creates 2 semi-finals only. Submit, confirm and approve one semi-final: the winner appears in the final only after approval; a disputed or rejected result moves nobody.
+   - [ ] Reverse that approved semi-final (Manage league → Awaiting review/Results): the unplayed final slot is cleared again.
+   - [ ] Groups → knockout: after every group result is approved, the group tables appear; confirm them (a note is required if tied); the knockout fixtures are created.
+   - [ ] As **player.a**: Fixture generator and Import & documents are not in the menu, and the Hub does not appear.
+4. Import & documents (owner):
+   - [ ] Players CSV from the template (add a row `=HYPERLINK("x")`): it is flagged and not imported; the summary lists imported/skipped/rejected; importing the same file again says it was already imported.
+   - [ ] 1v1 fixtures CSV: becomes a **draft** in the fixture generator; nothing on the Matches page until published.
+   - [ ] Historical results CSV: listed under History as **Unverified**; the fixtures, results and League table do not change.
+   - [ ] PDF fixture list: lines are read, unclear lines are listed separately, import creates a draft. A renamed non-PDF file is refused.
+   - [ ] Documents: open (link expires after a minute), replace, remove. As **organiser** of League B (outsider): League A's documents are not listed and cannot be opened.
+5. Live: 0017 and 0018 need a separate decision and approval (after 0016). They change no existing table, policy or grant.
+
 ## Phase E — payments 🔒 (Staging first, then Live)
 
 ### E1. Staging and sandbox (approved as routine testing)
@@ -141,6 +159,7 @@ Ask everyone to reload the app.
   - `0011_down` must run before `0010_down`.
   - `0014_down` must run before `0012_down`. It restores 0012's function exactly, which re-introduces the late-failure grace bug, and does not change any rows.
   - `0016_down` refuses while any picture exists (delete them in Storage first; the empty private bucket is left in place). `0015_down` drops its four functions; profiles created with "Add me as a player" stay.
+  - `0018_down` refuses while documents or import history exist; `0017_down` refuses once a competition is published (fix forward). Run 0018_down before 0017_down.
   - `0013_down` is for Staging only. On Live it would *add* privileges Live never had.
 - **Frontend:**
   - Vercel Instant Rollback to 5746dea is safe **only before 0010**.

@@ -50,7 +50,7 @@ describe('0016 setup', () => {
   test('the bucket is private with the 2 MB JPEG/PNG/WebP limits; select, insert and delete policies only', async () => {
     const b = (await db.query("select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'avatars'")).rows[0];
     assert.deepEqual(b, { public: false, file_size_limit: 2097152, allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'] });
-    const p = (await db.query("select cmd, roles::text as roles from pg_policies where schemaname = 'storage' and tablename = 'objects' order by cmd")).rows;
+    const p = (await db.query("select cmd, roles::text as roles from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats avatars:%' order by cmd")).rows;
     assert.deepEqual(p.map(x => [x.cmd, x.roles]), [['DELETE', '{authenticated}'], ['INSERT', '{authenticated}'], ['SELECT', '{authenticated}']]);
   });
 

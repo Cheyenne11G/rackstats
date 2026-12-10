@@ -102,7 +102,7 @@ test('sidebar groups: each role sees only its own experience; dual-role sees bot
   assert.deepEqual(ids({ hasPlayerProfile: false, organisesLeague: false, activeLeagueRole: null, hasLeagues: false }), ['account']);
   // "Manage league" only while the active league is one the account runs.
   const org = (role) => sidebarGroups({ hasPlayerProfile: true, organisesLeague: true, activeLeagueRole: role, hasLeagues: true }).find(g => g.id === 'organiser').items;
-  assert.deepEqual(org('owner'), ['hub', 'admin']);
+  assert.deepEqual(org('owner'), ['hub', 'generator', 'imports', 'admin']);
   assert.deepEqual(org('player'), ['hub']);
   assert.equal(organisesAnyLeague([{ role: 'player' }]), false);
   assert.equal(organisesAnyLeague([{ role: 'player' }, { role: 'organiser' }]), true);
