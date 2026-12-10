@@ -64,6 +64,9 @@ Checks on https://rackstats.vercel.app:
 14. `0010_players_column_privacy.sql`
 15. `0011_players_archive_visibility.sql` (**immediately** after 0010)
 16. `0016_account_avatars.sql` (profile pictures), **only after the Staging picture checks in E0 have passed**. It refuses to run before 0010. Until it is applied, the app shows initials and hides the picture controls.
+17. `0017_competitions.sql` (fixture generator), **only after every Phase E0b check has passed on Staging**.
+18. `0018_league_imports.sql` (imports and documents), straight after 0017, same condition. Until 0017/0018 are applied, the generator and import pages say they are not available yet; nothing else is affected.
+   Check after 18: `select id, public from storage.buckets where id = 'league-documents';` → private. Then, as an organiser on https://rackstats.vercel.app, open Fixture generator and Import & documents for a test league (no publishing on a real league).
 
 Checks:
 - Players load.
@@ -87,7 +90,7 @@ Ask everyone to reload the app.
    - [ ] Storage → avatars in the dashboard: after removing, no leftover objects (or only the current one).
 4. **Do not apply 0016 on Live unless every check above passes.** If one fails, report it; 0016 can be rolled back with `0016_down.sql` once the bucket is empty.
 
-## Phase E0b — Fixture generator and imports on Staging (not part of the first Live launch)
+## Phase E0b — Fixture generator and imports on Staging (must pass before Live steps 17–18)
 See `docs/ORGANISER_TOOLS.md` for how the tools work.
 1. On **Staging**, after 0016, apply `0017_competitions.sql`, then `0018_league_imports.sql`, one run per file. Redeploy the Preview.
 2. Check (read-only): `select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'league-documents';` → private, 10485760, PDF/CSV. `select policyname, cmd from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname like 'RackStats documents:%';` → 3 rows (SELECT, INSERT, DELETE).
@@ -103,7 +106,7 @@ See `docs/ORGANISER_TOOLS.md` for how the tools work.
    - [ ] Historical results CSV: listed under History as **Unverified**; the fixtures, results and League table do not change.
    - [ ] PDF fixture list: lines are read, unclear lines are listed separately, import creates a draft. A renamed non-PDF file is refused.
    - [ ] Documents: open (link expires after a minute), replace, remove. As **organiser** of League B (outsider): League A's documents are not listed and cannot be opened.
-5. Live: 0017 and 0018 need a separate decision and approval (after 0016). They change no existing table, policy or grant.
+5. Live: included in the launch (owner decision, 2026-12-10) as Phase D steps 17–18, **only if every check above passes**. If any check fails, launch without them and add them later; nothing else depends on them. They change no existing table, policy or grant.
 
 ## Phase E — payments 🔒 (Staging first, then Live)
 
